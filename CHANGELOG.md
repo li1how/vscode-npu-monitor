@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.0
+
 - Share the per-window host limit across manual, scheduled and MCP scans. Suspend collection while SSH configuration is unavailable and preserve subscriptions for excluded hosts.
 - Show stale or incomplete card activity as unknown, distinguish missing process data from zero processes, and count successful zero-GPU scans in MCP observation coverage.
 - Fix Docker collection on hosts using zsh when multiple containers are present.

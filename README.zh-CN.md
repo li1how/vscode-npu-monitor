@@ -32,7 +32,7 @@ NVIDIA 使用 `nvidia-smi -q -x`。
 ```bash
 npm ci
 npm run vsix
-code --install-extension release/vscode-npu-monitor-0.3.0.vsix
+code --install-extension release/vscode-npu-monitor-0.5.0.vsix
 ```
 
 同一个 VSIX 可以安装到 Windows 本地 Extension Host 或 WSL Extension Host。
