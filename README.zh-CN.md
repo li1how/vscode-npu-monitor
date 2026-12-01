@@ -109,9 +109,14 @@ code --install-extension release/vscode-npu-monitor-0.3.0.vsix
 或显式刷新指定节点。服务使用带鉴权的回环地址（默认端口 `49160`），随窗口关闭而停止；
 同一端口只允许一个窗口监听，客户端应运行在相同环境中。
 
-选择“复制 MCP 环境变量”获取地址和 token。在客户端中选择 Streamable HTTP，
-使用 `NPU_MONITOR_MCP_URL` 作为地址，将 `NPU_MONITOR_MCP_TOKEN` 配置为
-`Authorization: Bearer <token>` 请求头。复制内容含凭据。
+在 MCP 状态菜单中选择 **复制 MCP 配置…**，再选择一种格式。
+
+- **通用连接信息**复制服务名称、URL 和 Authorization 请求头。在客户端中选择
+  Streamable HTTP，再填入复制的内容。
+- **Claude Code 添加命令**用于在 Claude Code 的用户配置中注册 `npu-monitor`。
+  执行命令可能会将令牌留在 shell 历史中。
+- **Codex 配置（TOML）**可粘贴到用户级 `~/.codex/config.toml`。已有
+  `[mcp_servers.npu-monitor]` 时更新原条目。片段包含明文令牌，请保存在个人配置中。
 
 | 工具 | 数据 |
 | --- | --- |

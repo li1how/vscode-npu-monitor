@@ -12,6 +12,6 @@
 - 远端验证仅执行只读 NPU、Docker 元数据及 Dev Container 配置名称查询，不为测试安装软件、管理服务或创建、启停、删除容器。
 - 修改采集逻辑后运行 `npm run check`；交付前运行 `npm run vsix`，并检查 `git diff --check`。
 - 交付时说明实际改动和检查结果，区分自动测试、真实 SSH 采集与 VS Code 界面验证；未执行的验证明确注明。
+- 创建 PR 时，按 [PR 模板](.github/pull_request_template.md) 填写正文。
 - 发布、打标签或推送仅在任务明确要求时执行；README 中的发布示例本身不代表执行授权。
-
 - MCP 查询只读现有缓存；显式刷新复用调度，不改变订阅。token 仅存 SecretStorage，通过用户主动复制交付，不记录到日志。验证使用隔离配置，不修改真实客户端设置。
