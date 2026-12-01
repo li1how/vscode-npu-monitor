@@ -113,7 +113,7 @@ describe('manifest and localization contracts', () => {
     ]);
     for (const command of ['copyHostInfo', 'copyContainerSummary', 'copyContainerInfo']) {
       expect(manifest.contributes.commands).toContainEqual({ command: 'npuMonitor.' + command,
-        title: '%command.' + command + '%', icon: '$(copy)' });
+        category: manifest.displayName, title: '%command.' + command + '%', icon: '$(copy)' });
     }
     expect(english['command.copyHostInfo']).toBe('Copy Host Information');
     expect(chinese['command.copyHostInfo']).toBe('复制主机信息');
