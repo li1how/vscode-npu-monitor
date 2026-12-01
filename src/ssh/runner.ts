@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import type { Readable } from 'node:stream';
 
 import type * as vscode from 'vscode';
 
@@ -120,8 +121,6 @@ export class SshRunner {
         windowsHide: true,
         shell: false,
       });
-      let stdout = '';
-      let stderr = '';
       let timedOut = false;
       let outputTooLarge = false;
 
@@ -136,28 +135,33 @@ export class SshRunner {
       }, totalTimeoutMs);
       const cancellation = cancellationToken?.onCancellationRequested(terminate);
 
-      const append = (current: string, chunk: Buffer): string => {
-        const next = current + chunk.toString('utf8');
-        if (Buffer.byteLength(next) > MAX_OUTPUT_BYTES) {
-          outputTooLarge = true;
-          terminate();
-        }
-        return next;
+      const collectOutput = (stream: Readable): (() => string) => {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        stream.on('data', (chunk: Buffer) => {
+          const length = Math.min(chunk.length, MAX_OUTPUT_BYTES - bytes);
+          if (length > 0) {
+            chunks.push(chunk.subarray(0, length));
+            bytes += length;
+          }
+          if (length < chunk.length) {
+            outputTooLarge = true;
+            terminate();
+          }
+        });
+        return () => Buffer.concat(chunks, bytes).toString('utf8');
       };
-      child.stdout.on('data', chunk => {
-        stdout = append(stdout, chunk as Buffer);
-      });
-      child.stderr.on('data', chunk => {
-        stderr = append(stderr, chunk as Buffer);
-      });
+      const readStdout = collectOutput(child.stdout);
+      const readStderr = collectOutput(child.stderr);
       child.on('error', error => {
         clearTimeout(timeout);
         cancellation?.dispose();
-        reject(new SshExecutionError('error', error.message, stderr));
+        reject(new SshExecutionError('error', error.message, readStderr()));
       });
       child.on('close', code => {
         clearTimeout(timeout);
         cancellation?.dispose();
+        const stderr = readStderr();
         if (cancellationToken?.isCancellationRequested) {
           reject(new SshExecutionError('error', 'Scan cancelled.', stderr));
           return;
@@ -172,7 +176,7 @@ export class SshRunner {
           reject(new SshExecutionError(kind, detail, stderr));
           return;
         }
-        resolve({ stdout, stderr });
+        resolve({ stdout: readStdout(), stderr });
       });
     });
   }
