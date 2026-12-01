@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { MonitorHttpServer } from '../../src/mcp/server.js';
 import { getSettings } from '../../src/settings.js';
-import { HOST_STATES } from '../../src/types.js';
+import { HOST_STATES, RefreshError } from '../../src/types.js';
 import { resetVscodeMock } from '../mocks/vscode.js';
 import { fixture, record } from './fixtures.js';
 
@@ -38,7 +38,7 @@ const servers: MonitorHttpServer[] = [];
 const clients: Client[] = [];
 async function freePort() {
   const s = createServer();
-  await new Promise<void>(r => s.listen(0, '127.0.0.1', r));
+  await new Promise<void>((resolve, reject) => s.once('error', reject).listen(0, '127.0.0.1', resolve));
   const port = (s.address() as { port: number }).port;
   await new Promise<void>(r => s.close(() => r()));
   return port;
@@ -126,7 +126,7 @@ describe('HTTP MCP', () => {
     const { url } = await setup();
     const client = await connect(url);
     const host = records[0]!.host.alias;
-    for (const args of [{ hosts: ['missing'] }, { hosts: [] }, { hosts: Array(21).fill(host) }]) {
+    for (const args of [{ hosts: [] }, { hosts: Array(21).fill(host) }]) {
       expect((await call(client, 'refresh_hosts', args)).isError).toBe(true);
     }
     expect(service.refreshAliases).not.toHaveBeenCalled();
@@ -136,6 +136,10 @@ describe('HTTP MCP', () => {
       data: { scope: 'devices', hosts: [{ host, npu: { success: true }, gpu: { success: false } }] },
     });
     expect(JSON.stringify(refreshed)).not.toContain('bins');
+    service.refreshAliases.mockRejectedValueOnce(new RefreshError('UNKNOWN_HOST', 'Unknown or unavailable SSH alias.'));
+    const missing = await call(client, 'refresh_hosts', { hosts: ['missing'] });
+    expect(missing.isError).toBe(true);
+    expect(missing.structuredContent).toMatchObject({ error: { code: 'UNKNOWN_HOST' } });
   });
 
   it('invalidates cursors when the server restarts', async () => {

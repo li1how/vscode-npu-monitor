@@ -1,4 +1,5 @@
-import { HISTORY_BUCKET_MS, type HistoryState } from '../npu/history.js';
+import { acceleratorObservation } from '../accelerators/current.js';
+import { HISTORY_BUCKET_MS, type HistoryState } from '../accelerators/history.js';
 import { DEVICE_TYPES, type DeviceType, type MonitorSettings } from '../types.js';
 import type { PageInput } from './queries.js';
 import { queryKey } from './queries.js';
@@ -33,7 +34,7 @@ export function getHistory(service: MonitorReader, settings: MonitorSettings, pa
     }
     const types = input.deviceType ? [input.deviceType] : DEVICE_TYPES;
     const cards = types.flatMap(deviceType => {
-      const snapshot = deviceType === 'gpu' ? record.gpu?.snapshot : record.snapshot;
+      const snapshot = acceleratorObservation(record, deviceType)?.snapshot;
       const history = service.getIdleHistory(input.host, asOf, true, deviceType);
       const byId = new Map(history.cards.map(card => [card.id, card]));
       const ids = new Set([...byId.keys(), ...(snapshot?.devices.map(device => device.id) ?? [])]);

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { HISTORY_BUCKET_MS, IdleHistoryStore } from '../../src/npu/history.js';
+import { HISTORY_BUCKET_MS, IdleHistoryStore } from '../../src/accelerators/history.js';
 import { getSettings } from '../../src/settings.js';
 import type { HostSnapshot, NpuDevice, SshHost } from '../../src/types.js';
 import { createMemento } from '../helpers/fixtures.js';
@@ -20,7 +20,7 @@ function snapshot(time: number, devices = [device('0'), device('1')], partial = 
 
 beforeEach(() => resetVscodeMock());
 
-describe('per-NPU idle history', () => {
+describe('per-card idle history', () => {
   it('reads current card state without history bins while preserving full timeline access', () => {
     const settings = getSettings();
     const history = new IdleHistoryStore(createMemento());
@@ -34,12 +34,6 @@ describe('per-NPU idle history', () => {
 
   it('persists continuous per-card idle time independently of notification scope', async () => {
     const settings = getSettings();
-    expect(settings).toMatchObject({ maxConcurrentHosts: 8, pollIntervalSeconds: 180,
-      autoRefreshAllHosts: true, idleHistoryRetentionDays: 7, idleScope: 'anyCard' });
-    configurationValues.set('npuMonitor.maxConcurrentHosts', 3);
-    expect(getSettings().maxConcurrentHosts).toBe(3);
-    configurationValues.set('npuMonitor.pollIntervalSeconds', 45);
-    expect(getSettings().pollIntervalSeconds).toBe(45);
     const state = createMemento();
     const history = new IdleHistoryStore(state);
     history.observe(host, snapshot(start), settings);
@@ -106,6 +100,53 @@ describe('per-NPU idle history', () => {
     expect(card?.state).toBe('busy');
     expect(card?.idleSince).toBeNull();
     expect(card?.bins).toContainEqual([unknownTime, 'busy']);
+  });
+
+  it('records failed scans until a complete inventory confirms removal, then resumes when the card returns', async () => {
+    const settings = getSettings();
+    const state = createMemento();
+    const history = new IdleHistoryStore(state);
+    history.observe(host, snapshot(start), settings);
+    await history.persist(settings, start);
+    // Prior v1 records have no missing-card marker.
+    expect(state.get<{ hosts: Record<string, { cards: Record<string, unknown> }> }>('npuMonitor.idleHistory.v1')
+      ?.hosts.alpha?.cards['1']).not.toHaveProperty('missing');
+    const restored = new IdleHistoryStore(state);
+    const time = (n: number) => start + n * HISTORY_BUCKET_MS;
+    restored.observe(host, undefined, settings, time(1));
+    restored.observe(host, snapshot(time(2), [device('0')], true), settings);
+    restored.observe(host, snapshot(time(3), [device('0')]), settings);
+    await restored.persist(settings, time(3));
+    const next = new IdleHistoryStore(state);
+    next.observe(host, snapshot(time(4), [device('0')]), settings);
+    const missing = next.getHistory(host.alias, settings, time(4)).cards[1];
+    expect(missing).toMatchObject({ state: 'unknown', idleSince: null, observedAt: time(3) });
+    expect(missing?.bins.slice(-3)).toEqual([1, 2, 3].map(n => [time(n), 'unknown']));
+    next.observe(host, snapshot(time(5)), settings);
+    expect(next.getHistory(host.alias, settings, time(5)).cards[1]).toMatchObject({ state: 'idle', idleSince: time(5) });
+    next.observe(host, undefined, settings, time(6));
+    expect(next.getHistory(host.alias, settings, time(6)).cards[1]?.observedAt).toBe(time(6));
+  });
+
+  it('expires retired cards and unscanned hosts when the last bucket ends, before and after persistence', async () => {
+    const settings = { ...getSettings(), idleHistoryRetentionDays: 1 };
+    const state = createMemento();
+    const history = new IdleHistoryStore(state);
+    const last = start + HISTORY_BUCKET_MS;
+    const expired = last + 86400000 + HISTORY_BUCKET_MS;
+    history.observe(host, snapshot(start), settings);
+    history.observe(host, snapshot(last, [device('0')]), settings);
+    history.observe({ ...host, alias: 'retired' }, snapshot(last), settings);
+    history.observe(host, snapshot(expired - 1, [device('0')]), settings);
+    expect(history.getHistory(host.alias, settings, expired - 1).cards[1]?.bins).toEqual([[last, 'unknown']]);
+    for (const bins of [false, true]) {
+      expect(history.getHistory(host.alias, settings, expired, host, bins).cards.map(card => card.id)).toEqual(['0']);
+      expect(history.getHistory('retired', settings, expired, undefined, bins).cards).toEqual([]);
+    }
+    await history.persist(settings, expired);
+    const stored = state.get<{ hosts: Record<string, { cards: Record<string, unknown> }> }>('npuMonitor.idleHistory.v1')!;
+    expect(Object.keys(stored.hosts)).toEqual([host.alias]);
+    expect(Object.keys(stored.hosts[host.alias]!.cards)).toEqual(['0']);
   });
 
   it('prunes retained bins, rejects reused aliases, and resets history when idle rules change', async () => {

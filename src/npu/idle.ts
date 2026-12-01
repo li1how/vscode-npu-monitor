@@ -12,8 +12,7 @@ export function isDeviceIdle(device: NpuDevice, settings: MonitorSettings): bool
   if (device.utilizationPercent > settings.idleUtilizationThresholdPercent) {
     return false;
   }
-  const processCount = device.processCount ?? device.processes.length;
-  return !settings.idleRequireNoProcesses || processCount === 0;
+  return !settings.idleRequireNoProcesses || (device.processCount === 0 && device.processes.length === 0);
 }
 
 export function evaluateSnapshot(

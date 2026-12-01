@@ -8,7 +8,7 @@ import english from '../package.nls.json';
 import chinese from '../package.nls.zh-cn.json';
 import translations from '../l10n/bundle.l10n.zh-cn.json';
 import { getSettings } from '../src/settings.js';
-import { resetVscodeMock } from './mocks/vscode.js';
+import { configurationValues, resetVscodeMock } from './mocks/vscode.js';
 
 const title = manifest.contributes.menus['view/title'];
 const context = manifest.contributes.menus['view/item/context'];
@@ -49,7 +49,7 @@ describe('manifest and localization contracts', () => {
     }
   });
 
-  it('matches runtime defaults to contributed settings', () => {
+  it('honors the contributed defaults and numeric bounds at runtime', () => {
     const names: Record<string, string> = {
       devContainersEnabled: 'devContainers.enabled',
       devContainersTimeoutSeconds: 'devContainers.timeoutSeconds',
@@ -57,11 +57,20 @@ describe('manifest and localization contracts', () => {
       containerWorkspacePaths: 'containers.workspacePaths',
       containerWorkspaceFile: 'containers.workspaceFile',
     };
-    const properties: Record<string, { default: unknown }> = manifest.contributes.configuration.properties;
+    const properties: Record<string, { default: unknown; minimum?: number; maximum?: number }> =
+      manifest.contributes.configuration.properties;
     const { remoteSshConfigFile, ...settings } = getSettings();
     expect(remoteSshConfigFile).toBe('');
-    for (const [key, value] of Object.entries(settings)) {
-      expect(value, key).toEqual(properties['npuMonitor.' + (names[key] ?? key)]!.default);
+    for (const key of Object.keys(settings) as Array<keyof typeof settings>) {
+      const setting = 'npuMonitor.' + (names[key] ?? key);
+      const { default: fallback, minimum, maximum } = properties[setting]!;
+      expect(settings[key], setting).toEqual(fallback);
+      if (minimum === undefined || maximum === undefined) continue;
+      for (const [input, expected] of [[minimum - 1, minimum], [maximum + 1, maximum], [NaN, fallback]]) {
+        configurationValues.set(setting, input);
+        expect(getSettings()[key], setting).toBe(expected);
+      }
+      configurationValues.delete(setting);
     }
   });
 

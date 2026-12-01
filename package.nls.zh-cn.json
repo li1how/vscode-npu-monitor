@@ -29,7 +29,7 @@
   "configuration.idleRequireNoProcesses": "判断 NPU 或 GPU 空闲时要求卡上没有进程。",
   "configuration.idleUtilizationThresholdPercent": "视为空闲的最大利用率百分比。",
   "configuration.idleConsecutiveChecks": "报告空闲前需要连续满足条件的扫描次数。",
-  "configuration.devContainers.enabled": "在选中或订阅的 SSH 主机上扫描容器，仅执行只读 Docker 查询。",
+  "configuration.devContainers.enabled": "通过只读 Docker 查询采集 SSH 主机上的容器信息。",
   "configuration.devContainers.timeoutSeconds": "容器扫描超时秒数，另加 SSH 连接超时。",
   "command.openDevContainer": "在新窗口打开容器",
   "command.openSshWindow": "在新窗口中打开 SSH 主机",

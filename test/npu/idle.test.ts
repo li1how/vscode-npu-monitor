@@ -34,6 +34,8 @@ describe('idle policy', () => {
     expect(isDeviceIdle(device('0', 0, 0), settings)).toBe(true);
     expect(isDeviceIdle(device('0', 2, 0), settings)).toBe(false);
     expect(isDeviceIdle(device('0', 0, 1), settings)).toBe(false);
+    expect(isDeviceIdle({ ...device('0', 0, 0), processCount: undefined }, settings)).toBe(false);
+    expect(isDeviceIdle({ ...device('0', 0, 0), processes: [{ pid: '42' }] }, settings)).toBe(false);
   });
 
   it('supports all-card and any-card scopes', () => {

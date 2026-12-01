@@ -1,5 +1,5 @@
-import type { NpuDevice, NpuProcess } from '../../types.js';
-import { normalizeNpuModel } from '../model.js';
+import type { NpuDevice, DeviceProcess } from '../../types.js';
+import { normalizeModelName } from '../../accelerators/model.js';
 
 interface PendingDevice {
   id: string;
@@ -36,16 +36,12 @@ function parseTrailingMetrics(text: string): {
   hbmUsedMb?: number;
   hbmTotalMb?: number;
 } {
-  const matches = [...text.matchAll(/(-?\d+(?:\.\d+)?)\s*(?:\/\s*(-?\d+(?:\.\d+)?))?/g)];
-  if (matches.length === 0) {
-    return {};
-  }
-  const utilizationPercent = numberValue(matches[0]?.[1]);
-  const last = matches.at(-1);
+  const [utilization, ...memoryColumns] = text.trim().replace(/\s*\/\s*/g, '/').split(/\s+/);
+  const [hbmUsed, hbmTotal] = memoryColumns.at(-1)?.split('/') ?? [];
   return {
-    utilizationPercent,
-    hbmUsedMb: numberValue(last?.[1]),
-    hbmTotalMb: numberValue(last?.[2]),
+    utilizationPercent: numberValue(utilization),
+    hbmUsedMb: numberValue(hbmUsed),
+    hbmTotalMb: numberValue(hbmTotal),
   };
 }
 
@@ -61,7 +57,7 @@ function parseA5Devices(lines: string[], processHeaderIndex: number): NpuDevice[
       const summary = (cells[3] ?? '').match(/^(-|\d+(?:\.\d+)?)\s+(-|\d+(?:\.\d+)?)/);
       pending = {
         id: cells[0] ?? '',
-        model: normalizeNpuModel(cells[1]),
+        model: normalizeModelName(cells[1]),
         health: normalizedHealth(cells[2]),
         powerW: numberValue(summary?.[1]),
         temperatureC: numberValue(summary?.[2]),
@@ -100,7 +96,7 @@ function parseA3Devices(lines: string[], processHeaderIndex: number): {
       const summary = (cells[2] ?? '').match(/^(-|\d+(?:\.\d+)?)\s+(-|\d+(?:\.\d+)?)/);
       pending = {
         id: summaryMatch[1] ?? '',
-        model: normalizeNpuModel(summaryMatch[2]),
+        model: normalizeModelName(summaryMatch[2]),
         health: normalizedHealth(cells[1]),
         powerW: numberValue(summary?.[1]),
         temperatureC: numberValue(summary?.[2]),
@@ -147,7 +143,7 @@ function attachProcesses(
     if (!/^\d+$/.test(pid)) {
       continue;
     }
-    const process: NpuProcess = {
+    const process: DeviceProcess = {
       pid,
       name: cells[2] || undefined,
       memoryMb: numberValue(cells[3]),
@@ -171,11 +167,11 @@ export function parseNpuSmiInfo(text: string): {
   }
   if (processHeaderIndex >= 0) {
     attachProcesses(lines, processHeaderIndex, devices, a3Result?.deviceIdsByCoordinate);
+    for (const device of devices) {
+      device.processCount = device.processes.length;
+    }
   }
-  for (const device of devices) {
-    device.processCount = device.processes.length;
-  }
-  const partial = devices.some(device =>
+  const partial = processHeaderIndex < 0 || devices.some(device =>
     device.health === 'UNKNOWN' || device.utilizationPercent === undefined,
   );
   devices.sort((left, right) =>

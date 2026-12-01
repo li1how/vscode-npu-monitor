@@ -1,5 +1,5 @@
-import type { NpuDevice, NpuProcess } from '../../types.js';
-import { normalizeNpuModel } from '../model.js';
+import type { NpuDevice, DeviceProcess } from '../../types.js';
+import { normalizeModelName } from '../../accelerators/model.js';
 
 interface PrometheusSample {
   name: string;
@@ -83,11 +83,11 @@ function getDevice(
     };
     devices.set(id, device);
   }
-  device.model ??= normalizeNpuModel(sample.labels.model_name);
+  device.model ??= normalizeModelName(sample.labels.model_name);
   return device;
 }
 
-function processFromSample(sample: PrometheusSample): NpuProcess | undefined {
+function processFromSample(sample: PrometheusSample): DeviceProcess | undefined {
   const pid = sample.labels.process_id;
   if (!pid) {
     return undefined;

@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import type * as vscode from 'vscode';
 
 import { gpuActivity } from '../gpu/idle.js';
-import { isDeviceIdle } from './idle.js';
-import { isNpuObservationCurrent, npuMaxAgeMs } from './freshness.js';
+import { isDeviceIdle } from '../npu/idle.js';
+import { isObservationCurrent, observationMaxAgeMs } from './freshness.js';
 import type { GpuSnapshot, HostSnapshot, MonitorSettings, SshHost } from '../types.js';
 
 const HISTORY_KEY = 'npuMonitor.idleHistory.v1';
@@ -17,6 +17,7 @@ type Bin = [number, HistoryState];
 
 interface StoredCard {
   index?: number;
+  missing?: boolean;
   state: Exclude<HistoryState, 'mixed'>;
   observedAt: number;
   idleSince: number | null;
@@ -87,7 +88,12 @@ function putBin(card: StoredCard, time: number, state: HistoryState): void {
 
 function currentCard(card: StoredCard, settings: MonitorSettings, now: number): boolean {
   return card.state === 'idle' && card.idleSince !== null &&
-    isNpuObservationCurrent(card.observedAt, settings, now);
+    isObservationCurrent(card.observedAt, settings, now);
+}
+
+function retained(card: StoredCard, cutoff: number): boolean {
+  const last = card.bins.at(-1);
+  return card.observedAt >= cutoff || Boolean(last && last[0] + HISTORY_BUCKET_MS > cutoff);
 }
 
 export class IdleHistoryStore {
@@ -116,23 +122,29 @@ export class IdleHistoryStore {
     const usable = snapshot && !snapshot.partial && snapshot.devices.length > 0;
     const devices = new Map(snapshot?.devices.map(device => [device.id, device]) ?? []);
     const ids = new Set([...Object.keys(entry.cards), ...devices.keys()]);
+    const cutoff = now - settings.idleHistoryRetentionDays * DAY_MS;
     for (const id of ids) {
       const device = devices.get(id);
+      let card = entry.cards[id];
+      if (card && now < card.observedAt) continue;
+      // A complete scan reports a card's removal once. Later scans cannot
+      // extend the retired card's history unless they see the card again.
+      if (!device && card && (card.missing || !retained(card, cutoff))) continue;
       const hasProcesses = (device?.processCount ?? 0) > 0 || (device?.processes.length ?? 0) > 0;
       const gpu = device && 'index' in device ? device : undefined;
       const next: StoredCard['state'] = gpu ? gpuActivity(gpu, settings) : usable && device?.health === 'OK' &&
         device.utilizationPercent !== undefined
         ? isDeviceIdle(device, settings) ? 'idle' : 'busy'
         : hasProcesses ? 'busy' : 'unknown';
-      let card = entry.cards[id];
       if (!card) {
         card = { state: 'unknown', observedAt: now, idleSince: null, bins: [] };
         entry.cards[id] = card;
       }
-      if (now < card.observedAt) continue;
+      if (device) delete card.missing;
+      else if (snapshot && !snapshot.partial) card.missing = true;
       if (gpu) card.index = gpu.index;
-      if (now - card.observedAt > npuMaxAgeMs(settings)) {
-        putBin(card, card.observedAt + npuMaxAgeMs(settings), 'unknown');
+      if (now - card.observedAt > observationMaxAgeMs(settings)) {
+        putBin(card, card.observedAt + observationMaxAgeMs(settings), 'unknown');
         card.idleSince = null;
       }
       card.idleSince = next === 'idle'
@@ -141,9 +153,7 @@ export class IdleHistoryStore {
       card.state = next;
       card.observedAt = now;
       putBin(card, now, next);
-      card.bins = card.bins.filter(([start]) => start + HISTORY_BUCKET_MS > now - settings.idleHistoryRetentionDays * DAY_MS);
     }
-    this.prune(settings, now);
   }
 
   public getHistory(alias: string, settings: MonitorSettings, now = Date.now(), host?: SshHost, includeBins = true): HostHistoryView {
@@ -154,11 +164,12 @@ export class IdleHistoryStore {
     return {
       alias,
       retentionDays: settings.idleHistoryRetentionDays,
-      cards: Object.entries(entry?.cards ?? {}).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+      cards: Object.entries(entry?.cards ?? {}).filter(([, card]) => retained(card, cutoff))
+        .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
         .map(([id, card]) => ({
           id,
           ...(card.index === undefined ? {} : { index: card.index }),
-          state: isNpuObservationCurrent(card.observedAt, settings, now) ? card.state : 'unknown',
+          state: isObservationCurrent(card.observedAt, settings, now) ? card.state : 'unknown',
           observedAt: card.observedAt,
           idleSince: currentCard(card, settings, now) ? card.idleSince : null,
           bins: includeBins ? card.bins.filter(([start]) => start + HISTORY_BUCKET_MS > cutoff).map(bin => [...bin] as Bin) : [],
@@ -177,8 +188,11 @@ export class IdleHistoryStore {
     const cutoff = now - settings.idleHistoryRetentionDays * DAY_MS;
     for (const [alias, host] of Object.entries(this.data.hosts)) {
       for (const [id, card] of Object.entries(host.cards)) {
-        card.bins = card.bins.filter(([start]) => start + HISTORY_BUCKET_MS > cutoff);
-        if (card.bins.length === 0 && card.observedAt < cutoff) delete host.cards[id];
+        if (!retained(card, cutoff)) {
+          delete host.cards[id];
+        } else if (card.bins[0] && card.bins[0][0] + HISTORY_BUCKET_MS <= cutoff) {
+          card.bins = card.bins.filter(([start]) => start + HISTORY_BUCKET_MS > cutoff);
+        }
       }
       if (Object.keys(host.cards).length === 0) delete this.data.hosts[alias];
     }

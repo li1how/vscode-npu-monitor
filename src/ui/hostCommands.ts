@@ -40,7 +40,7 @@ export function openSshTerminal(node?: HostNode): void {
     const settings = getSettings();
     const environment = currentSshEnvironment(vscode.env.remoteName);
     const terminal = vscode.window.createTerminal({
-      name: 'NPU SSH: ' + node.record.host.alias,
+      name: 'SSH: ' + node.record.host.alias,
       shellPath: detectSshExecutablePath(settings.sshExecutablePath, environment),
       shellArgs: buildInteractiveSshArguments(node.record.host, settings.connectTimeoutSeconds),
     });
@@ -66,12 +66,12 @@ export function registerHostCommands(
       if (showEmpty) void vscode.window.showInformationMessage(vscode.l10n.t('Select one or more hosts first.'));
       return;
     }
-    await runWithProgress(vscode.l10n.t('Scanning selected NPU hosts'),
+    await runWithProgress(vscode.l10n.t('Scanning selected hosts'),
       (token, report) => service.scanAliases(aliases, token, report));
   };
   return [
     vscode.commands.registerCommand('npuMonitor.scanAll', () => runWithProgress(
-      vscode.l10n.t('Scanning all NPU hosts'), (token, report) => service.scanAll(token, report))),
+      vscode.l10n.t('Scanning all hosts'), (token, report) => service.scanAll(token, report))),
     vscode.commands.registerCommand('npuMonitor.scanHost', (node?: HostNode) => scanSelection(node, false)),
     vscode.commands.registerCommand('npuMonitor.scanSelected', (node?: HostNode) => scanSelection(node, true)),
     vscode.commands.registerCommand('npuMonitor.showIdleHistory', async (node?: HostNode) => {

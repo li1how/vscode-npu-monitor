@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { RefreshError } from '../types.js';
+
 export const RESULT_BYTES = 16 * 1024;
 const CURSOR_TTL_MS = 120_000;
 const MAX_SNAPSHOTS = 32;
@@ -26,7 +28,7 @@ export function bounded<Result extends QueryResult>(result: Result): Result {
 }
 
 export function failure(error: unknown): QueryResult {
-  return { asOf: Date.now(), data: {}, error: error instanceof QueryError
+  return { asOf: Date.now(), data: {}, error: error instanceof QueryError || error instanceof RefreshError
     ? { code: error.code, message: error.message }
     : { code: 'QUERY_FAILED', message: 'The operation failed.' } };
 }

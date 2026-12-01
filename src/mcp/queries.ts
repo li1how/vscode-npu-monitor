@@ -1,10 +1,10 @@
 import { filterContainers } from '../containers/filter.js';
-import { currentAcceleratorState } from '../npu/current.js';
-import { npuMaxAgeMs } from '../npu/freshness.js';
-import { normalizeNpuModel } from '../npu/model.js';
+import { acceleratorObservation, currentAcceleratorState } from '../accelerators/current.js';
+import { observationMaxAgeMs } from '../accelerators/freshness.js';
+import { normalizeModelName } from '../accelerators/model.js';
 import { DEVICE_TYPES } from '../types.js';
 import type {
-  DevContainer, DeviceType, GpuDevice, HostRecord, HostState, MonitorSettings, NpuDevice, NpuProcess, RefreshScope,
+  DevContainer, DeviceType, GpuDevice, HostRecord, HostState, MonitorSettings, NpuDevice, DeviceProcess, RefreshScope,
 } from '../types.js';
 import { bounded, QueryError, type QueryResult, type SnapshotPages } from './results.js';
 import type { MonitorMcpService, MonitorReader } from './types.js';
@@ -37,20 +37,20 @@ function observation(collectedAt: number | undefined, stale: boolean, now: numbe
   };
 }
 
-export function visibleContainers(record: HostRecord, settings: MonitorSettings): DevContainer[] {
+function visibleContainers(record: HostRecord, settings: MonitorSettings): DevContainer[] {
   return settings.devContainersEnabled ? filterContainers(record.devContainers?.snapshot?.containers ?? [], settings) : [];
 }
 
-export function freshness(record: HostRecord, settings: MonitorSettings, now: number) {
+function freshness(record: HostRecord, settings: MonitorSettings, now: number) {
   return {
-    npu: observation(record.snapshot?.collectedAt, record.stale, now, npuMaxAgeMs(settings)),
-    gpu: observation(record.gpu?.snapshot?.collectedAt, record.gpu?.stale ?? false, now, npuMaxAgeMs(settings)),
+    npu: observation(record.snapshot?.collectedAt, record.stale, now, observationMaxAgeMs(settings)),
+    gpu: observation(record.gpu?.snapshot?.collectedAt, record.gpu?.stale ?? false, now, observationMaxAgeMs(settings)),
     containers: observation(record.devContainers?.snapshot?.collectedAt, record.devContainers?.stale ?? false, now),
   };
 }
 
 function acceleratorSummary(service: MonitorReader, record: HostRecord, settings: MonitorSettings, now: number, type: DeviceType) {
-  const accelerator = type === 'gpu' ? record.gpu : record;
+  const accelerator = acceleratorObservation(record, type);
   const current = currentAcceleratorState(accelerator, service.getIdleHistory(record.host.alias, now, false, type), settings, now);
   return {
     state: accelerator?.state ?? 'unknown', refreshing: accelerator?.refreshing ?? false,
@@ -60,22 +60,23 @@ function acceleratorSummary(service: MonitorReader, record: HostRecord, settings
 }
 
 function devicesOf(record: HostRecord, type: DeviceType): readonly (NpuDevice | GpuDevice)[] {
-  return (type === 'gpu' ? record.gpu?.snapshot : record.snapshot)?.devices ?? [];
+  return acceleratorObservation(record, type)?.snapshot?.devices ?? [];
 }
 
-export function hostSummary(service: MonitorReader, record: HostRecord, settings: MonitorSettings, now: number) {
+function hostSummary(service: MonitorReader, record: HostRecord, settings: MonitorSettings, now: number,
+  favorite: boolean, containerCount: number) {
   const models = [...new Set(DEVICE_TYPES.flatMap(type => devicesOf(record, type).flatMap(device => {
-    const model = normalizeNpuModel(device.model);
+    const model = normalizeModelName(device.model);
     return model ? [model] : [];
   })))].sort();
   return {
     host: record.host.alias,
     models: models.slice(0, 50), modelCount: models.length,
-    favorite: service.getHostPreference(record.host.alias).favorite, subscribed: record.subscribed,
+    favorite, subscribed: record.subscribed,
     npu: acceleratorSummary(service, record, settings, now, 'npu'),
     gpu: acceleratorSummary(service, record, settings, now, 'gpu'),
     containers: { enabled: settings.devContainersEnabled, state: record.devContainers?.state ?? 'unknown',
-      refreshing: record.devContainers?.refreshing ?? false, count: visibleContainers(record, settings).length },
+      refreshing: record.devContainers?.refreshing ?? false, count: containerCount },
     freshness: freshness(record, settings, now),
   };
 }
@@ -98,33 +99,37 @@ export function queryHosts(service: MonitorReader, settings: MonitorSettings, pa
     const types = input.deviceType ? [input.deviceType] : DEVICE_TYPES;
     const model = input.model?.trim().toLowerCase();
     const sortField = input.sort === 'idleCards' ? 'idleDevices' : 'longestIdleSeconds';
-    const rows = service.getRecords().flatMap(record => {
-      const summary = hostSummary(service, record, settings, asOf);
+    const records = service.getRecords();
+    const rows = records.flatMap(record => {
+      if (input.subscribed !== undefined && record.subscribed !== input.subscribed) return [];
       const preference = service.getHostPreference(record.host.alias);
-      if (input.favorite !== undefined && preference.favorite !== input.favorite ||
-          input.subscribed !== undefined && record.subscribed !== input.subscribed) return [];
-      const matchingTypes = types.filter(type => {
-        const selected = summary[type];
-        const devices = devicesOf(record, type);
-        return (!input.deviceType || input.state !== undefined || devices.length > 0) &&
-          (input.state === undefined || selected.state === input.state) &&
-          (model === undefined || devices.some(device => normalizeNpuModel(device.model)?.toLowerCase() === model)) &&
-          (input.minIdleCards === undefined || (selected.idleDevices ?? -1) >= input.minIdleCards) &&
-          (input.minIdleSeconds === undefined || (selected.longestIdleSeconds ?? -1) >= input.minIdleSeconds);
-      });
-      if (!matchingTypes.length) return [];
+      if (input.favorite !== undefined && preference.favorite !== input.favorite) return [];
+      const containers = visibleContainers(record, settings);
       const matchedBy: string[] = [];
       let containerMatch: { id: string; name: string; matchedBy: string } | undefined;
       if (input.query) {
         const nodeFields = [record.host.alias, record.host.hostname, preference.note];
         if (match(input.query, nodeFields)) matchedBy.push('host');
         else {
-          const container = visibleContainers(record, settings).find(item => match(input.query!, [...nodeFields, ...containerFields(item)]));
+          const container = containers.find(item => match(input.query!, [...nodeFields, ...containerFields(item)]));
           if (!container) return [];
           matchedBy.push('container');
           containerMatch = { id: container.id, name: container.displayName ?? container.name, matchedBy: 'name/image/workspace' };
         }
       }
+      const summary = hostSummary(service, record, settings, asOf, preference.favorite, containers.length);
+      const matchingTypes = types.filter(type => {
+        const selected = summary[type];
+        const devices = devicesOf(record, type);
+        const matchesState = input.state === 'refreshing' ? selected.refreshing
+          : input.state === undefined || selected.state === input.state;
+        return (!input.deviceType || input.state !== undefined || devices.length > 0) &&
+          matchesState &&
+          (model === undefined || devices.some(device => normalizeModelName(device.model)?.toLowerCase() === model)) &&
+          (input.minIdleCards === undefined || (selected.idleDevices ?? -1) >= input.minIdleCards) &&
+          (input.minIdleSeconds === undefined || (selected.longestIdleSeconds ?? -1) >= input.minIdleSeconds);
+      });
+      if (!matchingTypes.length) return [];
       for (const field of ['deviceType', 'model', 'minIdleCards', 'minIdleSeconds', 'state', 'favorite', 'subscribed'] as const) {
         if (input[field] !== undefined) matchedBy.push(field);
       }
@@ -133,7 +138,7 @@ export function queryHosts(service: MonitorReader, settings: MonitorSettings, pa
     }).sort((a, b) => {
       return (input.sort === 'name' ? 0 : b.rank - a.rank) || natural(a.row.host, b.row.host);
     });
-    return { data: { totalHosts: service.getRecords().length }, rows: rows.map(item => item.row), field: 'hosts' };
+    return { data: { totalHosts: records.length }, rows: rows.map(item => item.row), field: 'hosts' };
   });
 }
 
@@ -145,24 +150,23 @@ export function overview(service: MonitorReader, settings: MonitorSettings, page
     const gpu = { ...npu };
     const containers = { enabled: settings.devContainersEnabled, observedHosts: 0, staleHosts: 0, errorHosts: 0, count: 0 };
     for (const record of records) {
-      const summary = hostSummary(service, record, settings, asOf);
+      const observations = freshness(record, settings, asOf);
       for (const type of DEVICE_TYPES) {
         const totals = type === 'gpu' ? gpu : npu;
-        const { deviceCount, state, idleDevices } = summary[type];
-        const observed = type === 'npu' ? deviceCount !== null : Boolean(deviceCount);
+        const { deviceCount, state, idleDevices } = acceleratorSummary(service, record, settings, asOf, type);
         totals.deviceCount += deviceCount ?? 0;
-        if (observed) totals.observedHosts++;
-        if (observed && !summary.freshness[type].outdated && !summary.freshness[type].stale) totals.freshHosts++;
+        if (deviceCount !== null) totals.observedHosts++;
+        if (!observations[type].outdated && !observations[type].stale) totals.freshHosts++;
         if (idleDevices === null) totals.unknownHosts++;
         else if (idleDevices > 0) { totals.idleHosts++; totals.idleDevices += idleDevices; }
-        else totals.confirmedBusyHosts++;
-        if (!['idle', 'busy', 'unknown', 'refreshing'].includes(state) && (state !== 'unsupported' || observed)) {
+        else if ((deviceCount ?? 0) > 0) totals.confirmedBusyHosts++;
+        if (!['idle', 'busy', 'unknown', 'refreshing'].includes(state) && (state !== 'unsupported' || (deviceCount ?? 0) > 0)) {
           totals.errorHosts++;
         }
         if (!input.deviceType || type === input.deviceType) {
           const counts = new Map<string | null, number>();
           for (const device of devicesOf(record, type)) {
-            const model = normalizeNpuModel(device.model) ?? null;
+            const model = normalizeModelName(device.model) ?? null;
             counts.set(model, (counts.get(model) ?? 0) + 1);
           }
           for (const [model, count] of counts) {
@@ -178,7 +182,7 @@ export function overview(service: MonitorReader, settings: MonitorSettings, page
         if (record.devContainers?.snapshot) containers.observedHosts++;
         if (record.devContainers?.stale) containers.staleHosts++;
         if (record.devContainers && !['ready', 'unknown', 'refreshing'].includes(record.devContainers.state)) containers.errorHosts++;
-        containers.count += summary.containers.count;
+        containers.count += visibleContainers(record, settings).length;
       }
     }
     return { data: { totalHosts: records.length, npu, gpu, containers }, field: 'models',
@@ -205,8 +209,8 @@ type InspectionData = {
   container: { host: string; freshness: InspectionFreshness; container: DevContainer };
   devices: { host: string; freshness: DeviceFreshness;
     devices: Array<DeviceInspection<NpuDevice> | DeviceInspection<GpuDevice>> };
-  processes: { host: string; freshness: DeviceFreshness; processCoverageComplete?: boolean;
-    processes: Array<NpuProcess & { deviceId: string; deviceType: DeviceType }> };
+  processes: { host: string; freshness: DeviceFreshness; processCoverageComplete: boolean;
+    processes: Array<DeviceProcess & { deviceId: string; deviceType: DeviceType }> };
   containers: { host: string; freshness: InspectionFreshness;
     containers: Array<Pick<DevContainer, 'id' | 'name' | 'state' | 'image'> & { displayName: string | null }> };
 };
@@ -227,8 +231,9 @@ export function inspectHost(service: MonitorReader, settings: MonitorSettings, p
     const asOf = Date.now();
     let data: InspectionData['summary' | 'connection' | 'container'];
     if (input.section === 'summary') {
-      data = { summary: { ...hostSummary(service, record, settings, asOf),
-        note: service.getHostPreference(input.host).note,
+      const { favorite, note } = service.getHostPreference(input.host);
+      data = { summary: { ...hostSummary(service, record, settings, asOf, favorite, visibleContainers(record, settings).length),
+        note,
         npuError: record.error ?? null, gpuError: record.gpu?.error ?? null, containerError: record.devContainers?.error ?? null,
         sections: [...SECTIONS] } };
     } else if (input.section === 'connection') {
@@ -243,32 +248,31 @@ export function inspectHost(service: MonitorReader, settings: MonitorSettings, p
   }
   return pages.page(queryKey('inspect_host', input), input.limit, input.cursor, asOf => {
     const record = requireHost(service, input.host);
-    const types = input.deviceType ? [input.deviceType] : DEVICE_TYPES;
-    const devices = types.flatMap(deviceType => devicesOf(record, deviceType).map(device => ({ deviceType, device })));
     let processCoverageComplete: boolean | undefined;
     let rows: Array<InspectionData['devices']['devices'][number] |
       InspectionData['processes']['processes'][number] | InspectionData['containers']['containers'][number]>;
-    if (input.section === 'devices') {
-      rows = devices.map(({ deviceType, device: { processes, ...device } }) => ({
-        ...device, deviceType, model: normalizeNpuModel(device.model) ?? null,
-        processCount: device.processCount ?? (deviceType === 'gpu' ? null : processes.length),
-      }));
-    } else if (input.section === 'processes') {
-      if (input.deviceId !== undefined && !devices.some(({ device }) => device.id === input.deviceId)) {
-        throw new QueryError('UNKNOWN_CARD', 'Unknown card ID.');
-      }
-      const selected = devices.filter(({ device }) => input.deviceId === undefined || device.id === input.deviceId);
-      const gpus = selected.filter(({ deviceType }) => deviceType === 'gpu');
-      if (gpus.length || input.deviceType === 'gpu') {
-        processCoverageComplete = Boolean(record.gpu?.snapshot) && gpus.every(({ device }) => device.processCount !== undefined);
-      }
-      rows = selected.flatMap(({ deviceType, device }) => device.processes.map(process => ({
-        deviceId: device.id, deviceType, ...process,
-      })));
-    } else {
+    if (input.section === 'containers') {
       rows = visibleContainers(record, settings).filter(container => !input.query || match(input.query, containerFields(container)))
         .map(container => ({ id: container.id, name: container.name, displayName: container.displayName ?? null,
           state: container.state, image: container.image }));
+    } else {
+      const types = input.deviceType ? [input.deviceType] : DEVICE_TYPES;
+      const devices = types.flatMap(deviceType => devicesOf(record, deviceType)
+        .map(({ processes, ...device }) => ({ deviceType, device, processes })));
+      if (input.section === 'devices') {
+        rows = devices.map(({ deviceType, device }) => ({
+          ...device, deviceType, model: normalizeModelName(device.model) ?? null, processCount: device.processCount ?? null,
+        }));
+      } else {
+        const selected = devices.filter(({ device }) => input.deviceId === undefined || device.id === input.deviceId);
+        if (input.deviceId !== undefined && !selected.length) throw new QueryError('UNKNOWN_CARD', 'Unknown card ID.');
+        const allSourcesObserved = input.deviceId !== undefined ||
+          types.every(type => acceleratorObservation(record, type)?.snapshot);
+        processCoverageComplete = allSourcesObserved && selected.every(({ device, processes }) => device.processCount === processes.length);
+        rows = selected.flatMap(({ deviceType, device, processes }) => processes.map(process => ({
+          deviceId: device.id, deviceType, ...process,
+        })));
+      }
     }
     const { containers, ...deviceFreshness } = freshness(record, settings, asOf);
     return { data: { host: input.host, freshness: input.section === 'containers' ? containers : deviceFreshness,
@@ -281,16 +285,9 @@ export async function refreshHosts(service: MonitorMcpService, settings: Monitor
   input: PageInput & { hosts: string[]; scope: RefreshScope }) {
   const hosts = [...new Set(input.hosts)];
   const key = queryKey('refresh_hosts', { ...input, hosts });
-  if (!input.cursor && hosts.some(host => !service.getRecord(host) || service.getRecord(host)?.state === 'missingConfig')) {
-    throw new QueryError('UNKNOWN_HOST', 'Unknown or unavailable SSH alias.');
-  }
-  const includeContainers = input.scope === 'containers' || input.scope === 'all' && settings.devContainersEnabled;
-  if (!input.cursor && input.scope === 'containers' && !settings.devContainersEnabled) {
-    throw new QueryError('CONTAINERS_DISABLED', 'Container monitoring is disabled.');
-  }
   if (!input.cursor) await service.refreshAliases(hosts, input.scope);
   return pages.page(key, input.limit, input.cursor, () => {
-    if (input.cursor) throw new QueryError('CURSOR_EXPIRED', 'Repeat refresh without a cursor.');
+    const includeContainers = input.scope === 'containers' || input.scope === 'all' && settings.devContainersEnabled;
     return {
       data: { scope: input.scope }, field: 'hosts',
       rows: hosts.map(host => {

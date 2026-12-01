@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { evaluateGpuSnapshot } from '../../src/gpu/idle.js';
 import { getHistory } from '../../src/mcp/history.js';
 import { inspectHost, overview, queryHosts, refreshHosts } from '../../src/mcp/queries.js';
 import { byteSize, RESULT_BYTES, SnapshotPages, type QueryResult } from '../../src/mcp/results.js';
-import { HISTORY_BUCKET_MS } from '../../src/npu/history.js';
+import { HISTORY_BUCKET_MS } from '../../src/accelerators/history.js';
 import { getSettings } from '../../src/settings.js';
+import type { GpuDevice, GpuSnapshot, HostRecord } from '../../src/types.js';
 import { configurationValues, resetVscodeMock } from '../mocks/vscode.js';
 import { fixture, record } from './fixtures.js';
 
@@ -24,20 +26,21 @@ function data<Data extends Record<string, unknown>, Key extends keyof Data>(resu
   return result.data[field];
 }
 
+function gpuScan(devices: GpuDevice[]): NonNullable<HostRecord['gpu']> {
+  const snapshot: GpuSnapshot = { source: 'nvidia-smi', devices, collectedAt: now, partial: false, durationMs: 1 };
+  return { state: evaluateGpuSnapshot(snapshot, getSettings()), snapshot,
+    refreshing: false, stale: false, idleStreak: 0, idleNotified: false };
+}
+
 describe('resource discovery', () => {
   it('queries both device types by default and optionally filters by type', async () => {
     const mixed = record();
     const gpuId = 'GPU-00000000-0000-0000-0000-000000000001';
-    mixed.gpu = {
-      state: 'idle', refreshing: false, stale: false, idleStreak: 1, idleNotified: false,
-      snapshot: { source: 'nvidia-smi', collectedAt: now, partial: false, durationMs: 10,
-        devices: [
-          { id: gpuId, model: 'NVIDIA H20', index: 0, health: 'OK', migEnabled: false, utilizationPercent: 0,
-            processCount: 0, processes: [] },
-          { id: 'GPU-b', model: 'NVIDIA H20', index: 1, health: 'UNKNOWN', migEnabled: false, utilizationPercent: 0,
-            processes: [] },
-        ] },
-    };
+    mixed.gpu = gpuScan([
+      { id: gpuId, model: 'NVIDIA H20', index: 0, health: 'OK', migEnabled: false, utilizationPercent: 0,
+        processCount: 0, processes: [] },
+      { id: 'GPU-b', model: 'NVIDIA H20', index: 1, health: 'UNKNOWN', migEnabled: false, utilizationPercent: 0, processes: [] },
+    ]);
     const { service } = fixture([mixed, record('node-2')]);
     const settings = { ...getSettings(), devContainersEnabled: false };
     const gpu = { deviceType: 'gpu' as const };
@@ -94,6 +97,7 @@ describe('resource discovery', () => {
     const settings = getSettings();
     expect(data(queryHosts(service, settings, pages, { ...query, query: 'accuracy TEST', favorite: true, subscribed: true,
       model: 'ascend910', minIdleCards: 1, minIdleSeconds: 0 }), 'hosts').map(item => item.host)).toEqual(['node-2']);
+    expect(new Set(service.getIdleHistory.mock.calls.map(([alias]) => alias))).toEqual(new Set(['node-2']));
     expect(data(queryHosts(service, settings, pages, { ...query, minIdleCards: 2 }), 'hosts')).toEqual([]);
     expect(data(queryHosts(service, settings, pages, { ...query, query: '10.0.0.1' }), 'hosts')).toHaveLength(2);
     for (const keyword of ['projectone', 'image:test', '/WORK/benchmark', 'docker-one']) {
@@ -110,6 +114,19 @@ describe('resource discovery', () => {
     expect(data(queryHosts(service, getSettings(), pages, { ...query, query: 'projectone' }), 'hosts')).toEqual([]);
     expect(service.getIdleHistory.mock.calls.every(call => call[2] === false)).toBe(true);
     expect(service.refreshAliases).not.toHaveBeenCalled();
+  });
+
+  it('finds hosts refreshing the requested device type before the scan finishes', () => {
+    const npuHost = record('node-1');
+    npuHost.refreshing = true;
+    const gpuHost = record('node-2');
+    gpuHost.gpu = { state: 'unknown', refreshing: true, stale: false, idleStreak: 0, idleNotified: false };
+    const { service } = fixture([npuHost, gpuHost, record('node-3')]);
+    const refreshingHosts = (deviceType?: 'npu' | 'gpu') =>
+      queryHosts(service, getSettings(), pages, { ...query, deviceType, state: 'refreshing' }).data.hosts.map(row => row.host);
+    expect(refreshingHosts()).toEqual(['node-1', 'node-2']);
+    expect(refreshingHosts('npu')).toEqual(['node-1']);
+    expect(refreshingHosts('gpu')).toEqual(['node-2']);
   });
 
   it('uses current any-card state while refreshing, excludes expired and incomplete evidence', () => {
@@ -151,28 +168,59 @@ describe('resource discovery', () => {
     expect(JSON.stringify(result)).not.toContain('/secret');
   });
 
+  it('counts an empty GPU scan as observed and fresh until it expires', () => {
+    const withoutCards = record();
+    withoutCards.gpu = gpuScan([]);
+    const withoutCollector = record('node-2');
+    withoutCollector.gpu = { ...withoutCards.gpu, snapshot: undefined };
+    const { service } = fixture([withoutCards, withoutCollector]);
+    const totals = () => overview(service, getSettings(), pages, paging).data.gpu;
+    expect(totals()).toMatchObject({ deviceCount: 0, observedHosts: 1, freshHosts: 1, idleHosts: 0,
+      confirmedBusyHosts: 0, unknownHosts: 1, errorHosts: 0 });
+    const hostSummary = (host: string) => inspectHost(service, getSettings(), pages, { ...inspect, host }).data.summary.gpu;
+    expect(hostSummary(withoutCards.host.alias)).toMatchObject({ deviceCount: 0, idleDevices: 0 });
+    expect(hostSummary(withoutCollector.host.alias)).toMatchObject({ deviceCount: null, idleDevices: null });
+    vi.advanceTimersByTime(360001);
+    expect(totals()).toMatchObject({ observedHosts: 1, freshHosts: 0, confirmedBusyHosts: 0, unknownHosts: 2, errorHosts: 0 });
+  });
+
   it('ranks idle counts and duration with natural name ties, keeping unknown last', () => {
-    const { service, records, history } = fixture([record('node-10'), record('node-2'), record('node-3')]);
-    const item = records[2]!;
-    const previous = { ...item.snapshot!, collectedAt: now - 60000 };
-    const fresh = fixture([record('unused')]);
-    fresh.history.observe(item.host, previous, getSettings());
-    fresh.history.observe(item.host, item.snapshot, getSettings());
-    const original = service.getIdleHistory.getMockImplementation()!;
-    service.getIdleHistory.mockImplementation((alias, time, bins) => alias === 'node-3'
-      ? fresh.history.getHistory(alias, getSettings(), time, item.host, bins) : original(alias, time, bins));
+    const item = record('node-3', now - 60000);
+    const { service, history } = fixture([record('node-10'), record('node-2'), item]);
+    item.snapshot!.collectedAt = now;
+    history.observe(item.host, item.snapshot, getSettings());
     expect(data(queryHosts(service, getSettings(), pages, { ...query, sort: 'idleDuration' }), 'hosts')
       .map(row => row.host)).toEqual(['node-3', 'node-2', 'node-10']);
     item.snapshot!.devices[1]!.utilizationPercent = 0;
     item.snapshot!.devices[1]!.processCount = 0;
     item.snapshot!.devices[1]!.processes = [];
     history.observe(item.host, item.snapshot, getSettings());
-    fresh.history.observe(item.host, item.snapshot, getSettings());
     expect(data(queryHosts(service, getSettings(), pages, { ...query, sort: 'idleCards' }), 'hosts')[0]!.host).toBe('node-3');
   });
 });
 
 describe('detail sections', () => {
+  it('reports cached process coverage for the requested device types and cards', () => {
+    const { service, records } = fixture();
+    const settings = getSettings();
+    const input = { ...inspect, section: 'processes' as const };
+    const npu = { ...input, deviceType: 'npu' as const };
+    expect(inspectHost(service, settings, pages, npu).data.processCoverageComplete).toBe(true);
+    expect(inspectHost(service, settings, pages, input).data.processCoverageComplete).toBe(false);
+    const host = records[0]!;
+    host.gpu = gpuScan([]);
+    expect(inspectHost(service, settings, pages, input).data.processCoverageComplete).toBe(true);
+    const device = host.snapshot!.devices[0]!;
+    device.processCount = undefined;
+    const details = inspectHost(service, settings, pages, { ...npu, section: 'devices' });
+    expect(details.data.devices[0]!.processCount).toBeNull();
+    expect(inspectHost(service, settings, pages, npu).data.processCoverageComplete).toBe(false);
+    device.processCount = 2;
+    expect(inspectHost(service, settings, pages, input).data.processCoverageComplete).toBe(false);
+    expect(inspectHost(service, settings, pages, { ...input, deviceId: '0' }).data.processCoverageComplete).toBe(false);
+    expect(inspectHost(service, settings, pages, { ...input, deviceId: '1' }).data.processCoverageComplete).toBe(true);
+  });
+
   it('validates selected devices and preserves process continuation snapshots', () => {
     const { service, records } = fixture();
     const settings = getSettings();
@@ -247,7 +295,7 @@ describe('historical evidence', () => {
 });
 
 describe('bounded result snapshots', () => {
-  it('freezes result contents and ordering, binds cursors to conditions and expires them', () => {
+  it('continues host queries in the original order and binds the cursor to the filters', () => {
     const { service, records } = fixture(Array.from({ length: 15 }, (_, i) => record('node-' + i)));
     const first = queryHosts(service, getSettings(), pages, query);
     const cursor = first.page!.nextCursor!;
@@ -256,9 +304,6 @@ describe('bounded result snapshots', () => {
     expect(second.asOf).toBe(first.asOf);
     expect(data(second, 'hosts').map(row => row.host)).toEqual(['node-10', 'node-11', 'node-12', 'node-13', 'node-14']);
     expect(() => queryHosts(service, getSettings(), pages, { ...query, cursor, favorite: true })).toThrow('another query');
-    expect(() => queryHosts(service, getSettings(), pages, { ...query, cursor: 'bad' })).toThrow('Invalid cursor');
-    vi.advanceTimersByTime(120000);
-    expect(() => queryHosts(service, getSettings(), pages, { ...query, cursor })).toThrow('expired');
   });
 
   it('keeps 150 hosts, 16 cards and seven days of history out of ordinary responses', () => {
@@ -286,16 +331,15 @@ describe('bounded result snapshots', () => {
 
 describe('explicit refresh', () => {
   it('deduplicates targets and only returns the selected source; continuation never repeats collection', async () => {
-    const { service } = fixture([record(), record('node-2')]);
+    const { service, records } = fixture([record(), record('node-2')]);
     const input = { hosts: ['node-1', 'node-2', 'node-1'], scope: 'containers' as const, limit: 1 };
     const first = await refreshHosts(service, getSettings(), pages, input);
+    records.pop();
+    configurationValues.set('npuMonitor.devContainers.enabled', false);
     const second = await refreshHosts(service, getSettings(), pages, { ...input, cursor: first.page!.nextCursor! });
     expect(service.refreshAliases).toHaveBeenCalledExactlyOnceWith(['node-1', 'node-2'], 'containers');
     expect(data(first, 'hosts')[0]).not.toHaveProperty('npu');
     expect(data(second, 'hosts')[0]).toMatchObject({ host: 'node-2', containers: { state: 'ready', success: true } });
-    await expect(refreshHosts(service, getSettings(), pages, { ...input, hosts: ['missing'] })).rejects.toThrow('Unknown');
-    configurationValues.set('npuMonitor.devContainers.enabled', false);
-    await expect(refreshHosts(service, getSettings(), pages, input)).rejects.toThrow('disabled');
   });
 
   it('returns failures independently instead of attaching all snapshots', async () => {

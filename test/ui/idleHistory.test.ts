@@ -1,10 +1,13 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { HISTORY_BUCKET_MS } from '../../src/npu/history.js';
-import { renderIdleHistory } from '../../src/ui/idleHistory.js';
-import { resetVscodeMock } from '../mocks/vscode.js';
+import { HISTORY_BUCKET_MS, IdleHistoryStore } from '../../src/accelerators/history.js';
+import { getSettings } from '../../src/settings.js';
+import { renderIdleHistory, showIdleHistory } from '../../src/ui/idleHistory.js';
+import { createMemento, makeDevice, makeHost } from '../helpers/fixtures.js';
+import { configurationValues, EventEmitter, resetVscodeMock, window } from '../mocks/vscode.js';
 
 beforeEach(() => resetVscodeMock());
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('idle history chart', () => {
   it('shows the newest day section first while keeping each day chronological', () => {
@@ -36,5 +39,48 @@ describe('idle history chart', () => {
     expect(html).toContain('.cell.mixed{background:repeating-linear-gradient(135deg,var(--vscode-testing-iconPassed) 0 4px,var(--vscode-charts-yellow) 4px 8px)}');
     expect(html).toContain("default-src 'none'; style-src 'nonce-nonce'");
     expect(html).not.toContain('<script');
+  });
+
+  it('distinguishes retained GPUs that shared an index after replacement', () => {
+    const card = { state: 'unknown' as const, observedAt: null, idleSince: null, bins: [] };
+    const html = renderIdleHistory({ alias: 'alpha', retentionDays: 1, cards: [
+      { ...card, id: 'GPU-aaaa', index: 0 }, { ...card, id: 'GPU-bbbb', index: 0 },
+      { ...card, id: 'GPU-cccc', index: 1 },
+    ] });
+    for (const label of ['GPU 0 (GPU-aaaa)', 'GPU 0 (GPU-bbbb)', 'GPU 1']) {
+      expect(html).toContain('<li>' + label + ': Unknown');
+      expect(html).toContain('<div class="name">' + label + '</div>');
+    }
+  });
+
+  it('reloads cached observations when shown and expires them while visible', () => {
+    vi.useFakeTimers();
+    configurationValues.set('npuMonitor.pollIntervalSeconds', 10);
+    configurationValues.set('npuMonitor.idleHistoryRetentionDays', 1);
+    const settings = getSettings();
+    const store = new IdleHistoryStore(createMemento());
+    const host = makeHost();
+    const changed = new EventEmitter<void>();
+    const panel = window.createWebviewPanel();
+    vi.spyOn(window, 'createWebviewPanel').mockReturnValueOnce(panel);
+    showIdleHistory({
+      onDidChange: changed.event,
+      getIdleHistory: (alias, now, _, type) => type === 'gpu' ? { alias, retentionDays: 1, cards: [] }
+        : store.getHistory(alias, settings, now, host),
+    }, host.alias);
+    expect(panel.webview.html).toContain('No observations');
+    panel.setVisible(false);
+    store.observe(host, { collectedAt: Date.now(), source: 'npu-smi',
+      devices: [makeDevice()], durationMs: 1, partial: false }, settings);
+    changed.fire();
+    vi.advanceTimersByTime(250);
+    expect(panel.webview.html).toContain('No observations');
+    panel.setVisible(true);
+    expect(panel.webview.html).toContain('<li>NPU 0: Idle for');
+    vi.advanceTimersByTime(20_000);
+    expect(panel.webview.html).toContain('<li>NPU 0: Unknown');
+    changed.fire();
+    panel.dispose();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

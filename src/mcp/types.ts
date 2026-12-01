@@ -1,5 +1,5 @@
 import type { HostPreference } from '../hostPreferences.js';
-import type { HostHistoryView } from '../npu/history.js';
+import type { HostHistoryView } from '../accelerators/history.js';
 import type { DeviceType, HostRecord, RefreshScope } from '../types.js';
 
 export interface MonitorReader {
