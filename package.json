@@ -505,6 +505,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@rgrove/parse-xml": "4.0.0",
     "ssh-config": "^5.3.0",
     "zod": "^4.6.7"
   },

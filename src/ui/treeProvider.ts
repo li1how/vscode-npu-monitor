@@ -2,14 +2,16 @@ import * as vscode from 'vscode';
 
 import { filterContainers, invalidWorkspacePathCount } from '../containers/filter.js';
 import { devContainerDisplayName } from '../containers/metadata.js';
+import { gpuActivity } from '../gpu/idle.js';
 import type { McpController } from '../mcp/controller.js';
 import { isDeviceIdle } from '../npu/idle.js';
+import { isNpuObservationCurrent } from '../npu/freshness.js';
 import { normalizeNpuModel } from '../npu/model.js';
 import type { MonitorService } from '../monitorService.js';
 import { getSettings } from '../settings.js';
-import type { DevContainer, DevContainerState, HostRecord, NpuDevice } from '../types.js';
+import type { DevContainer, DevContainerState, GpuDevice, HostRecord, HostState, NpuDevice } from '../types.js';
 import { McpNode, ContainerNode, DeviceNode, GroupNode, HostNode, StatusNode, type MonitorNode } from './nodes.js';
-import { type HostBrowser, summarizeNpu } from './hostBrowser.js';
+import { type HostBrowser, showGpu, showNpu, summarizeAccelerator } from './hostBrowser.js';
 import { formatDuration, hostStateText as stateText } from './formatters.js';
 
 type TreeService = Pick<MonitorService, 'getRecords' | 'getIdleHistory' | 'onDidChange'>;
@@ -47,11 +49,11 @@ function runtimeStateText(state: string): string {
   }
 }
 
-function stateIcon(record: HostRecord): vscode.ThemeIcon {
-  if (record.refreshing) {
+function stateIcon(state: HostState, refreshing: boolean): vscode.ThemeIcon {
+  if (refreshing) {
     return new vscode.ThemeIcon('sync~spin');
   }
-  switch (record.state) {
+  switch (state) {
     case 'idle':
       return new vscode.ThemeIcon('pass-filled', new vscode.ThemeColor('testing.iconPassed'));
     case 'busy':
@@ -92,18 +94,26 @@ export class NpuTreeProvider implements vscode.TreeDataProvider<MonitorNode>, vs
         ...(this.browser?.records() ?? this.service.getRecords()).map(record => new HostNode(record))];
     }
     if (element instanceof HostNode) {
-      if (getSettings().devContainersEnabled) {
-        return [new GroupNode(element.record, 'npu'), new GroupNode(element.record, 'containers')];
+      const { record } = element;
+      const containers = getSettings().devContainersEnabled;
+      const gpu = showGpu(record);
+      if (containers || gpu) {
+        const groups: MonitorNode[] = [];
+        if (showNpu(record)) groups.push(new GroupNode(record, 'npu'));
+        if (gpu) groups.push(new GroupNode(record, 'gpu'));
+        if (containers) groups.push(new GroupNode(record, 'containers'));
+        return groups;
       }
       return (element.record.snapshot?.devices ?? []).map(
         device => new DeviceNode(element.record, device),
       );
     }
     if (element instanceof GroupNode) {
-      if (element.kind === 'npu') {
-        const devices = element.record.snapshot?.devices ?? [];
+      if (element.kind !== 'containers') {
+        const record = element.kind === 'gpu' ? element.record.gpu : element.record;
+        const devices = record?.snapshot?.devices ?? [];
         return devices.length ? devices.map(device => new DeviceNode(element.record, device))
-          : [new StatusNode(stateText(element.record.state))];
+          : [new StatusNode(stateText(record?.state ?? 'unknown'))];
       }
       const record = element.record.devContainers;
       const containers = visibleContainers(element.record);
@@ -138,8 +148,11 @@ export class NpuTreeProvider implements vscode.TreeDataProvider<MonitorNode>, vs
 
   public getParent(element: MonitorNode): MonitorNode | undefined {
     if (element instanceof GroupNode) return new HostNode(element.record);
-    if (element instanceof DeviceNode) return getSettings().devContainersEnabled
-      ? new GroupNode(element.record, 'npu') : new HostNode(element.record);
+    if (element instanceof DeviceNode) {
+      if ('index' in element.device) return new GroupNode(element.record, 'gpu');
+      return getSettings().devContainersEnabled || showGpu(element.record)
+        ? new GroupNode(element.record, 'npu') : new HostNode(element.record);
+    }
     if (element instanceof ContainerNode) return new GroupNode(element.record, 'containers');
     return undefined;
   }
@@ -170,14 +183,24 @@ export class NpuTreeProvider implements vscode.TreeDataProvider<MonitorNode>, vs
   }
 
   private groupTreeItem(node: GroupNode): vscode.TreeItem {
-    const item = new vscode.TreeItem(node.kind === 'npu' ? 'NPU' : containerGroupLabel(),
+    const item = new vscode.TreeItem(node.kind === 'containers' ? containerGroupLabel() : node.kind.toUpperCase(),
       vscode.TreeItemCollapsibleState.Expanded);
     item.id = 'group:' + node.record.host.alias + ':' + node.kind;
     item.contextValue = 'npuMonitorGroup';
-    if (node.kind === 'npu') {
-      item.description = stateText(node.record.state) +
-        (node.record.stale ? ' · ' + vscode.l10n.t('Stale') : '');
+    if (node.kind !== 'containers') {
+      const record = node.kind === 'gpu' ? node.record.gpu : node.record;
+      const snapshot = record?.snapshot;
+      const stale = record?.stale || snapshot && !isNpuObservationCurrent(snapshot.collectedAt, getSettings(), Date.now());
+      item.description = stateText(record?.refreshing ? 'refreshing' : record?.state ?? 'unknown') +
+        (stale ? ' · ' + vscode.l10n.t('Stale') : '');
       item.iconPath = new vscode.ThemeIcon('circuit-board');
+      if (node.kind === 'gpu') {
+        const tooltip = new vscode.MarkdownString();
+        tooltip.appendText(vscode.l10n.t('Source: {0}', 'nvidia-smi'));
+        if (snapshot) tooltip.appendText('\n' + vscode.l10n.t('Updated: {0}', new Date(snapshot.collectedAt).toLocaleString()));
+        if (record?.error) tooltip.appendText('\n' + record.error);
+        item.tooltip = tooltip;
+      }
       return item;
     }
     const record = node.record.devContainers;
@@ -243,16 +266,21 @@ export class NpuTreeProvider implements vscode.TreeDataProvider<MonitorNode>, vs
   }
 
   private hostTreeItem(record: HostRecord): vscode.TreeItem {
+    const gpu = showGpu(record);
+    const npu = showNpu(record);
     const item = new vscode.TreeItem(
       (this.browser?.preference(record).favorite ? '★ ' : '') + record.host.alias,
-      getSettings().devContainersEnabled || record.snapshot?.devices.length
+      getSettings().devContainersEnabled || record.snapshot?.devices.length || gpu
         ? vscode.TreeItemCollapsibleState.Collapsed
         : vscode.TreeItemCollapsibleState.None,
     );
     const source = record.snapshot?.source === 'exporter' ? 'Exporter' : 'npu-smi';
-    const state = record.refreshing ? stateText('refreshing') : stateText(record.state);
+    const primary = npu && (record.snapshot || !gpu) ? record : record.gpu ?? record;
+    const refreshing = record.refreshing || Boolean(record.gpu?.refreshing);
+    const state = refreshing ? stateText('refreshing') : stateText(primary.state);
     const now = Date.now();
-    const description = summarizeNpu(record, this.service.getIdleHistory(record.host.alias, now, false), now).description;
+    const description = (['npu', 'gpu'] as const).filter(type => type === 'gpu' ? gpu : npu).flatMap(type =>
+      summarizeAccelerator(record, this.service.getIdleHistory(record.host.alias, now, false, type), now, type).description);
     const preference = this.browser?.preference(record);
     if (preference?.note) description.unshift(preference.note);
     if (getSettings().devContainersEnabled && record.devContainers?.snapshot) {
@@ -260,7 +288,7 @@ export class NpuTreeProvider implements vscode.TreeDataProvider<MonitorNode>, vs
         (record.devContainers.stale ? ' · ' + vscode.l10n.t('Stale') : ''));
     }
     item.description = description.join(' · ');
-    item.iconPath = stateIcon(record);
+    item.iconPath = stateIcon(primary.state, refreshing);
     item.contextValue = (record.subscribed ? 'npuHostSubscribed' : 'npuHostUnsubscribed') +
       (preference?.favorite ? 'Favorite' : '');
     item.id = 'host:' + record.host.alias;
@@ -282,44 +310,58 @@ export class NpuTreeProvider implements vscode.TreeDataProvider<MonitorNode>, vs
         new Date(record.snapshot.collectedAt).toLocaleString(),
       ));
     }
-    if (record.error) {
+    if (record.error && npu) {
       tooltip.appendMarkdown('  \n\n' + record.error);
     }
+    if (gpu && record.gpu?.error) tooltip.appendText('\n' + record.gpu.error);
     if (preference?.note) tooltip.appendText('\n' + vscode.l10n.t('Note: {0}', preference.note));
     item.tooltip = tooltip;
     return item;
   }
 
-  private deviceTreeItem(record: HostRecord, device: NpuDevice): vscode.TreeItem {
-    const item = new vscode.TreeItem('NPU ' + device.id);
-    const processCount = device.processCount ?? device.processes.length;
+  private deviceTreeItem(record: HostRecord, device: NpuDevice | GpuDevice): vscode.TreeItem {
+    const gpu = 'index' in device;
+    const type = gpu ? 'gpu' : 'npu';
+    const label = gpu ? 'GPU ' + device.index : 'NPU ' + device.id;
+    const item = new vscode.TreeItem(label);
+    if (gpu) item.id = 'gpu:' + record.host.alias + ':' + device.id;
+    const processCount = device.processCount ?? (gpu ? undefined : device.processes.length);
     const now = Date.now();
-    const history = this.service.getIdleHistory(record.host.alias, now, false).cards.find(card => card.id === device.id);
-    const idleSince = record.stale ? null : history?.idleSince ?? null;
+    const history = this.service.getIdleHistory(record.host.alias, now, false, type).cards.find(card => card.id === device.id);
+    const idleSince = (gpu ? record.gpu?.stale : record.stale) ? null : history?.idleSince ?? null;
+    const memoryUsed = gpu ? device.memoryUsedMiB : device.hbmUsedMb;
+    const memoryTotal = gpu ? device.memoryTotalMiB : device.hbmTotalMb;
     const details = [
       formatNumber(device.utilizationPercent, '%'),
-      device.hbmUsedMb !== undefined && device.hbmTotalMb !== undefined
-        ? Math.round(device.hbmUsedMb) + '/' + Math.round(device.hbmTotalMb) + ' MB'
+      memoryUsed !== undefined && memoryTotal !== undefined
+        ? Math.round(memoryUsed) + '/' + Math.round(memoryTotal) + (gpu ? ' MiB' : ' MB')
         : undefined,
       formatNumber(device.temperatureC, '°C'),
-      vscode.l10n.t('{0} processes', processCount),
+      processCount === undefined ? vscode.l10n.t('GPU process count unknown') : vscode.l10n.t('{0} processes', processCount),
       idleSince === null ? undefined : vscode.l10n.t('Idle for {0}', formatDuration(now - idleSince)),
     ].filter((value): value is string => Boolean(value));
     item.description = details.join(' · ');
-    item.contextValue = 'npuDevice';
-    item.iconPath = device.health !== 'OK'
+    item.contextValue = gpu ? 'gpuDevice' : 'npuDevice';
+    const gpuSnapshot = record.gpu?.snapshot;
+    const gpuFresh = gpuSnapshot && !record.gpu?.stale && !record.gpu?.refreshing &&
+      isNpuObservationCurrent(gpuSnapshot.collectedAt, getSettings(), now);
+    const activity = gpu ? gpuFresh ? gpuActivity(device, getSettings()) : 'unknown'
+      : isDeviceIdle(device, getSettings()) ? 'idle' : 'busy';
+    item.iconPath = (gpu ? device.health === 'ERROR' : device.health !== 'OK')
       ? new vscode.ThemeIcon('error', new vscode.ThemeColor('problemsErrorIcon.foreground'))
-      : isDeviceIdle(device, getSettings())
-        ? new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('testing.iconPassed'))
+      : activity === 'idle' ? new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('testing.iconPassed'))
+        : activity === 'unknown' ? new vscode.ThemeIcon('question')
         : new vscode.ThemeIcon('pulse', new vscode.ThemeColor('charts.yellow'));
     const tooltip = new vscode.MarkdownString();
-    tooltip.appendMarkdown('**NPU ' + device.id + '**  \n');
-    tooltip.appendMarkdown(vscode.l10n.t('Model: {0}', normalizeNpuModel(device.model) ?? vscode.l10n.t('Unknown')) + '  \n');
+    tooltip.appendMarkdown('**' + label + '**  \n');
+    tooltip.appendText(vscode.l10n.t('Model: {0}', normalizeNpuModel(device.model) ?? vscode.l10n.t('Unknown')));
+    tooltip.appendMarkdown('  \n');
     tooltip.appendMarkdown(vscode.l10n.t('Health: {0}', device.health) + '  \n');
     tooltip.appendMarkdown(vscode.l10n.t(
       'Utilization: {0}',
       formatNumber(device.utilizationPercent, '%'),
     ));
+    if (gpu) tooltip.appendText('\n' + vscode.l10n.t('Power: {0}', formatNumber(device.powerW, ' W')));
     if (history?.observedAt !== null && history?.observedAt !== undefined) {
       tooltip.appendMarkdown('  \n' + vscode.l10n.t('Updated: {0}',
         new Date(history.observedAt).toLocaleString()));
@@ -327,7 +369,7 @@ export class NpuTreeProvider implements vscode.TreeDataProvider<MonitorNode>, vs
     if (device.processes.length > 0) {
       tooltip.appendMarkdown('  \n\n' + vscode.l10n.t('Processes:') + '  \n');
       for (const process of device.processes) {
-        tooltip.appendMarkdown(
+        tooltip.appendText(
           '- ' + process.pid + ' ' + (process.name ?? '') +
           (process.memoryMb === undefined ? '' : ' (' + process.memoryMb + ' MB)') + '\n',
         );

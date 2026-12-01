@@ -1,4 +1,4 @@
-import type { DevContainer, HostRecord, NpuDevice } from '../types.js';
+import type { DevContainer, DeviceType, GpuDevice, HostRecord, NpuDevice } from '../types.js';
 
 export class HostNode {
   public constructor(public readonly record: HostRecord) {}
@@ -7,12 +7,12 @@ export class HostNode {
 export class DeviceNode {
   public constructor(
     public readonly record: HostRecord,
-    public readonly device: NpuDevice,
+    public readonly device: NpuDevice | GpuDevice,
   ) {}
 }
 
 export class GroupNode {
-  public constructor(public readonly record: HostRecord, public readonly kind: 'npu' | 'containers') {}
+  public constructor(public readonly record: HostRecord, public readonly kind: DeviceType | 'containers') {}
 }
 
 export class ContainerNode {

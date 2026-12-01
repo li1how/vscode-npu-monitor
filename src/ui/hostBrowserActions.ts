@@ -93,7 +93,7 @@ export function registerHostBrowserActions(
       const selected = await vscode.window.showQuickPick(HOST_FILTERS.map(filter => ({
         label: hostFilterLabel(filter), filter,
         description: filter === browser.filter ? vscode.l10n.t('Current filter') : undefined,
-      })), { placeHolder: vscode.l10n.t('Filter hosts by cached NPU status or preferences') });
+      })), { placeHolder: vscode.l10n.t('Filter hosts by cached device status or preferences') });
       if (selected) browser.setFilter(selected.filter);
     }),
     vscode.commands.registerCommand('npuMonitor.clearHostFilter', () => browser.setFilter('all')),

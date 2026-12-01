@@ -48,44 +48,55 @@ export async function captureScenes(window, output) {
 
   await row('ascend-a3-01').waitFor();
   await resizeSidebar(1148);
-  await frame('hosts', 1700);
+  await frame('hosts', 1200);
   await expand('ascend-a3-01', true);
   await row('NPU 7').waitFor();
-  await frame('devices', 2500);
-  await row('vllm-ascend-dev').click();
-  await row('vllm-ascend-dev').hover();
-  await window.waitForTimeout(150);
-  await window.screenshot({ path: path.join(output, 'monitoring.png'), clip: { ...clip, height: 480 }, animations: 'disabled', caret: 'hide' });
+  await frame('NPU devices', 1450);
+  await expand('nvidia-h20-01', true);
+  await row('GPU 7').waitFor();
+  assert.match(await row('GPU 0').innerText(), /512\/97871 MiB.*0 processes/);
+  assert.match(await row('GPU 7').innerText(), /0%.*97871 MiB.*1 processes/);
+  await row('vllm-gpu-dev').waitFor();
+  await settle();
+  await window.screenshot({ path: path.join(output, 'monitoring.png'), clip: { ...clip, height: 715 }, animations: 'disabled', caret: 'hide' });
+  await expand('ascend-a3-01', false);
+  await frame('GPU devices', 1750);
 
   await command('NPU Monitor: Filter Hosts');
   const idleFilter = window.locator('.quick-input-list .monaco-list-row').filter({ hasText: 'Hosts with idle NPUs' });
   await idleFilter.waitFor();
-  await frame('choose-filter', 1400);
+  await frame('choose-filter', 1000);
   await idleFilter.click();
-  await window.getByText('Hosts with idle NPUs · 3 / 4 hosts', { exact: true }).waitFor();
-  assert.equal(await row('ascend-a5-01').count(), 0, 'Busy host must be hidden by the idle filter');
-  await frame('idle-filter', 2100);
+  await window.getByText('Hosts with idle NPUs · 3 / 5 hosts', { exact: true }).waitFor();
+  await row('ascend-a3-01').waitFor();
+  assert.equal(await row('nvidia-h20-01').count(), 0, 'An idle GPU host must be hidden by the NPU filter');
+  assert.equal(await row('ascend-a5-01').count(), 0, 'A busy NPU host must be hidden by the NPU filter');
+  await frame('idle NPU filter', 1450);
 
   await command('NPU Monitor: Find Host');
   const input = window.locator('.quick-input-widget input');
   await input.fill('ascend');
-  await frame('search-all', 700);
+  await frame('search-all', 500);
   await input.fill('ascend-a5');
-  await frame('search', 1700);
+  await frame('search', 1200);
   await window.locator('.quick-input-list .monaco-list-row').filter({ hasText: 'ascend-a5-01' }).click();
-  await window.getByText('All hosts · 4 / 4 hosts', { exact: true }).waitFor();
+  await window.getByText('All hosts · 5 / 5 hosts', { exact: true }).waitFor();
   await row('ascend-a5-01').waitFor();
-  await expand('ascend-a3-01', false);
+  await expand('nvidia-h20-01', false);
   await expand('ascend-a5-01', true);
-  await frame('reveal', 2100);
+  await frame('reveal', 1450);
 
   await resizeSidebar(500);
+  const historyHost = 'ascend-a3-01';
+  const historyTitle = 'Idle history: ' + historyHost;
   await command('NPU Monitor: Show Idle History');
-  await window.locator('.quick-input-list .monaco-list-row').filter({ hasText: 'ascend-a3-01' }).click();
-  await window.getByRole('tab').filter({ hasText: 'Idle history: ascend-a3-01' }).waitFor();
+  await window.locator('.quick-input-list .monaco-list-row').filter({ hasText: historyHost }).click();
+  await window.getByRole('tab').filter({ hasText: historyTitle }).waitFor();
   const history = window.frameLocator('iframe.webview').frameLocator('iframe#active-frame');
-  await history.getByRole('heading', { name: 'Idle history: ascend-a3-01', exact: true }).waitFor();
-  assert.equal(await history.locator('.row').count(), 16, 'History must contain eight cards across two days');
+  await history.getByRole('heading', { name: historyTitle, exact: true }).waitFor();
+  assert.equal(await history.locator('.row .name').count(), 16, 'History must contain eight cards across two days');
+  assert.equal(await history.locator('.row .name').filter({ hasText: /^NPU [0-7]$/ }).count(), 16,
+    'Each history row must display its NPU index');
   await settle();
   await window.screenshot({ path: path.join(output, 'idle-history.png'), clip: { x: 500, y: 30, width: 1100, height: 700 }, animations: 'disabled', caret: 'hide' });
 

@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 
 import type * as vscode from 'vscode';
 
+import { gpuActivity } from '../gpu/idle.js';
 import { isDeviceIdle } from './idle.js';
 import { isNpuObservationCurrent, npuMaxAgeMs } from './freshness.js';
-import type { HostSnapshot, MonitorSettings, SshHost } from '../types.js';
+import type { GpuSnapshot, HostSnapshot, MonitorSettings, SshHost } from '../types.js';
 
 const HISTORY_KEY = 'npuMonitor.idleHistory.v1';
 export const HISTORY_BUCKET_MS = 15 * 60 * 1000;
@@ -15,6 +16,7 @@ export type HistoryState = 'idle' | 'busy' | 'mixed' | 'unknown';
 type Bin = [number, HistoryState];
 
 interface StoredCard {
+  index?: number;
   state: Exclude<HistoryState, 'mixed'>;
   observedAt: number;
   idleSince: number | null;
@@ -34,6 +36,7 @@ interface StoredHistory {
 
 export interface CardHistoryView {
   id: string;
+  index?: number;
   state: Exclude<HistoryState, 'mixed'>;
   observedAt: number | null;
   idleSince: number | null;
@@ -91,14 +94,14 @@ export class IdleHistoryStore {
   private readonly data: StoredHistory;
   private pending: Promise<void> = Promise.resolve();
 
-  public constructor(private readonly state: vscode.Memento) {
-    const saved = state.get<unknown>(HISTORY_KEY);
+  public constructor(private readonly state: vscode.Memento, private readonly key = HISTORY_KEY) {
+    const saved = state.get<unknown>(key);
     this.data = validStore(saved) ? structuredClone(saved) : { version: 1, hosts: {} };
   }
 
   public observe(
     host: SshHost,
-    snapshot: HostSnapshot | undefined,
+    snapshot: HostSnapshot | GpuSnapshot | undefined,
     settings: MonitorSettings,
     now = snapshot?.collectedAt ?? Date.now(),
   ): void {
@@ -116,7 +119,8 @@ export class IdleHistoryStore {
     for (const id of ids) {
       const device = devices.get(id);
       const hasProcesses = (device?.processCount ?? 0) > 0 || (device?.processes.length ?? 0) > 0;
-      const next: StoredCard['state'] = usable && device?.health === 'OK' &&
+      const gpu = device && 'index' in device ? device : undefined;
+      const next: StoredCard['state'] = gpu ? gpuActivity(gpu, settings) : usable && device?.health === 'OK' &&
         device.utilizationPercent !== undefined
         ? isDeviceIdle(device, settings) ? 'idle' : 'busy'
         : hasProcesses ? 'busy' : 'unknown';
@@ -126,6 +130,7 @@ export class IdleHistoryStore {
         entry.cards[id] = card;
       }
       if (now < card.observedAt) continue;
+      if (gpu) card.index = gpu.index;
       if (now - card.observedAt > npuMaxAgeMs(settings)) {
         putBin(card, card.observedAt + npuMaxAgeMs(settings), 'unknown');
         card.idleSince = null;
@@ -152,6 +157,7 @@ export class IdleHistoryStore {
       cards: Object.entries(entry?.cards ?? {}).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
         .map(([id, card]) => ({
           id,
+          ...(card.index === undefined ? {} : { index: card.index }),
           state: isNpuObservationCurrent(card.observedAt, settings, now) ? card.state : 'unknown',
           observedAt: card.observedAt,
           idleSince: currentCard(card, settings, now) ? card.idleSince : null,
@@ -163,7 +169,7 @@ export class IdleHistoryStore {
   public persist(settings: MonitorSettings, now = Date.now()): Promise<void> {
     this.prune(settings, now);
     const copy = structuredClone(this.data);
-    this.pending = this.pending.catch(() => {}).then(() => this.state.update(HISTORY_KEY, copy));
+    this.pending = this.pending.catch(() => {}).then(() => this.state.update(this.key, copy));
     return this.pending;
   }
 

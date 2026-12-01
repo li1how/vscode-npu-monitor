@@ -70,7 +70,7 @@ async function main() {
         });
       } }],
     });
-    const forbidden = ['src/monitorService.ts', 'src/npu/collector.ts', 'src/containers/collector.ts'];
+    const forbidden = ['src/monitorService.ts', 'src/npu/collector.ts', 'src/gpu/collector.ts', 'src/containers/collector.ts'];
     if (!replacedService || Object.keys(bundled.metafile.inputs).some(file => {
       const relative = path.relative(root, path.resolve(file)).replaceAll('\\', '/');
       return forbidden.includes(relative);

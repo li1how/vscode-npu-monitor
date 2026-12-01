@@ -2,13 +2,18 @@ import * as vscode from 'vscode';
 
 import { readHostPreference, type HostPreference } from './hostPreferences.js';
 import { DevContainerCollector } from './containers/collector.js';
+import { GpuCollector } from './gpu/collector.js';
+import { evaluateGpuSnapshot } from './gpu/idle.js';
 import { NpuCollector } from './npu/collector.js';
 import { evaluateSnapshot } from './npu/idle.js';
 import { IdleHistoryStore, type HostHistoryView } from './npu/history.js';
 import { getSettings } from './settings.js';
 import { currentSshEnvironment, loadSshHosts } from './ssh/config.js';
 import { SshRunner } from './ssh/runner.js';
-import type { HostRecord, SshHost } from './types.js';
+import { DEVICE_TYPES } from './types.js';
+import type {
+  AcceleratorDevice, AcceleratorRecord, DeviceType, HostRecord, HostSnapshot, HostState, RefreshScope, ScanResult, SshHost,
+} from './types.js';
 
 const SUBSCRIPTIONS_KEY = 'npuMonitor.subscriptions';
 
@@ -20,11 +25,14 @@ export interface ScanProgress {
 
 export class MonitorService implements vscode.Disposable {
   private readonly records = new Map<string, HostRecord>();
-  private readonly inFlight = new Map<string, { task: Promise<void>; includeContainers: boolean }>();
-  private readonly containerInFlight = new Map<string, Promise<void>>();
+  private readonly inFlight = { npu: new Map<HostRecord, Promise<void>>(), gpu: new Map<HostRecord, Promise<void>>() };
+  private readonly fullScanInFlight = new Map<HostRecord, Promise<void>>();
+  private readonly containerInFlight = new Map<HostRecord, Promise<void>>();
   private readonly history: IdleHistoryStore;
+  private readonly gpuHistory: IdleHistoryStore;
   private readonly changeEmitter = new vscode.EventEmitter<void>();
   private collector?: NpuCollector;
+  private gpuCollector?: GpuCollector;
   private devContainerCollector?: DevContainerCollector;
   private pollTimer?: NodeJS.Timeout;
   private automaticScanRunning = false;
@@ -37,6 +45,7 @@ export class MonitorService implements vscode.Disposable {
     private readonly output: vscode.OutputChannel,
   ) {
     this.history = new IdleHistoryStore(context.globalState);
+    this.gpuHistory = new IdleHistoryStore(context.globalState, 'npuMonitor.gpuIdleHistory.v1');
     this.subscriptions = new Set(
       context.workspaceState.get<string[]>(SUBSCRIPTIONS_KEY, []),
     );
@@ -57,18 +66,19 @@ export class MonitorService implements vscode.Disposable {
     return record ? readHostPreference(this.context.globalState, record) : { favorite: false, note: '' };
   }
 
-  public async refreshAliases(aliases: string[], scope: 'npu' | 'containers' | 'both'): Promise<void> {
+  public async refreshAliases(aliases: string[], scope: RefreshScope): Promise<void> {
     if (scope === 'containers') return this.scanContainerAliases(aliases);
     await this.reloadConfig();
     const records = [...new Set(aliases)].map(alias => this.records.get(alias));
     if (records.some(record => !record || record.state === 'missingConfig')) {
       throw new Error('Unknown or unavailable SSH host');
     }
-    await this.scanRecords(records as HostRecord[], undefined, undefined, scope === 'both');
+    await this.scanRecords(records as HostRecord[], undefined, undefined, scope === 'all');
   }
 
-  public getIdleHistory(alias: string, now = Date.now(), includeBins = true): HostHistoryView {
-    return this.history.getHistory(alias, getSettings(), now, this.records.get(alias)?.host, includeBins);
+  public getIdleHistory(alias: string, now = Date.now(), includeBins = true, type: DeviceType = 'npu'): HostHistoryView {
+    const history = type === 'gpu' ? this.gpuHistory : this.history;
+    return history.getHistory(alias, getSettings(), now, this.records.get(alias)?.host, includeBins);
   }
 
   public async initialize(): Promise<void> {
@@ -88,7 +98,9 @@ export class MonitorService implements vscode.Disposable {
       const loaded = loadSshHosts(settings, environment);
       const nextAliases = new Set(loaded.hosts.map(host => host.alias));
       for (const host of loaded.hosts) {
-        const existing = this.records.get(host.alias);
+        const previous = this.records.get(host.alias);
+        const existing = previous?.host.hostname === host.hostname && previous.host.user === host.user &&
+          previous.host.port === host.port && previous.host.configPath === host.configPath ? previous : undefined;
         this.records.set(host.alias, existing
           ? Object.assign(existing, {
               host,
@@ -104,6 +116,10 @@ export class MonitorService implements vscode.Disposable {
             record.state = 'missingConfig';
             record.error = vscode.l10n.t('The host is no longer present in the SSH configuration.');
             record.refreshing = false;
+            if (record.gpu) {
+              record.gpu.state = 'missingConfig';
+              record.gpu.stale = Boolean(record.gpu.snapshot);
+            }
           } else {
             this.records.delete(alias);
           }
@@ -120,6 +136,7 @@ export class MonitorService implements vscode.Disposable {
         settings,
         message => this.log(message),
       );
+      this.gpuCollector = new GpuCollector(runner, settings);
       this.log('SSH config: ' + loaded.configPath);
       this.log('SSH executable: ' + loaded.sshExecutablePath);
       for (const warning of loaded.warnings) {
@@ -189,6 +206,10 @@ export class MonitorService implements vscode.Disposable {
     record.subscribed = true;
     record.idleNotified = false;
     record.idleStreak = 0;
+    if (record.gpu) {
+      record.gpu.idleNotified = false;
+      record.gpu.idleStreak = 0;
+    }
     this.subscriptions.add(alias);
     await this.persistSubscriptions();
     this.restartTimer();
@@ -202,6 +223,10 @@ export class MonitorService implements vscode.Disposable {
       record.subscribed = false;
       record.idleNotified = false;
       record.idleStreak = 0;
+      if (record.gpu) {
+        record.gpu.idleNotified = false;
+        record.gpu.idleStreak = 0;
+      }
     }
     this.subscriptions.delete(alias);
     await this.persistSubscriptions();
@@ -278,106 +303,127 @@ export class MonitorService implements vscode.Disposable {
         if (!record) {
           continue;
         }
-        await this.scanRecord(record, token, includeContainers);
+        if (includeContainers) {
+          await this.scanAllResources(record, token);
+        } else {
+          await Promise.all(DEVICE_TYPES.map(type => this.scanAccelerator(record, type, token)));
+        }
         completed += 1;
         onProgress?.({ completed, total, alias: record.host.alias });
       }
     };
     await Promise.all(Array.from({ length: workerCount }, worker));
     try {
-      await this.history.persist(getSettings());
+      const settings = getSettings();
+      await Promise.all([this.history.persist(settings), this.gpuHistory.persist(settings)]);
     } catch (error) {
       this.log('Idle history persistence failed: ' + String(error));
     }
   }
 
-  private async scanRecord(
-    record: HostRecord,
-    token?: vscode.CancellationToken,
-    includeContainers = true,
-  ): Promise<void> {
-    const alias = record.host.alias;
-    const existing = this.inFlight.get(alias);
-    if (existing) {
-      await existing.task;
-      if (includeContainers && !existing.includeContainers && !token?.isCancellationRequested) {
-        await this.scanContainers(record, token);
-      }
-      return;
-    }
-    const task = this.performScan(record, token, includeContainers);
-    this.inFlight.set(alias, { task, includeContainers });
+  private async scanAllResources(record: HostRecord, token?: vscode.CancellationToken): Promise<void> {
+    const existing = this.fullScanInFlight.get(record);
+    if (existing) return existing;
+    const task = (async () => {
+      await Promise.all(DEVICE_TYPES.map(type => this.scanAccelerator(record, type, token)));
+      if (!token?.isCancellationRequested) await this.scanContainers(record, token);
+    })();
+    this.fullScanInFlight.set(record, task);
     try {
       await task;
     } finally {
-      this.inFlight.delete(alias);
+      this.fullScanInFlight.delete(record);
+    }
+  }
+
+  private async scanAccelerator(
+    record: HostRecord,
+    type: DeviceType,
+    token?: vscode.CancellationToken,
+  ): Promise<void> {
+    const tasks = this.inFlight[type];
+    const existing = tasks.get(record);
+    if (existing) return existing;
+    const task = this.performScan(record, type, token);
+    tasks.set(record, task);
+    try {
+      await task;
+    } finally {
+      tasks.delete(record);
     }
   }
 
   private async performScan(
     record: HostRecord,
+    type: DeviceType,
     token?: vscode.CancellationToken,
-    includeContainers = true,
   ): Promise<void> {
-    if (!this.collector) {
-      return;
-    }
-    record.refreshing = true;
-    record.error = undefined;
-    this.changeEmitter.fire();
-    this.log(record.host.alias + ': scan started');
-    const result = await this.collector.scan(record.host, token);
-    if (token?.isCancellationRequested) {
-      record.refreshing = false;
+    const isCurrent = () => !token?.isCancellationRequested && this.records.get(record.host.alias) === record &&
+      record.state !== 'missingConfig';
+    if (!isCurrent()) return;
+    if (type === 'gpu') {
+      if (!this.gpuCollector) return;
+      const gpu = record.gpu ??= { state: 'unknown', refreshing: false, idleStreak: 0, idleNotified: false, stale: false };
+      gpu.refreshing = true;
       this.changeEmitter.fire();
-      return;
-    }
-
-    this.history.observe(record.host, result.snapshot, getSettings());
-    if (result.snapshot) {
-      const evaluated = evaluateSnapshot(result.snapshot, getSettings());
-      record.snapshot = result.snapshot;
-      record.stale = false;
+      try {
+        const result = await this.gpuCollector.scan(record.host, token);
+        if (!isCurrent()) return;
+        const settings = getSettings();
+        this.gpuHistory.observe(record.host, result.snapshot, settings);
+        this.applyScan(record, gpu, result, result.snapshot ? evaluateGpuSnapshot(result.snapshot, settings) : result.state, 'gpu');
+      } finally {
+        gpu.refreshing = false;
+        this.changeEmitter.fire();
+      }
+    } else if (this.collector) {
+      record.refreshing = true;
       record.error = undefined;
-      if (evaluated.state === 'idle') {
-        record.idleStreak += 1;
-        record.state = record.idleStreak >= getSettings().idleConsecutiveChecks
-          ? 'idle'
-          : 'busy';
-      } else {
-        record.state = evaluated.state;
-        record.idleStreak = 0;
-        record.idleNotified = false;
+      this.changeEmitter.fire();
+      this.log(record.host.alias + ': scan started');
+      try {
+        const result = await this.collector.scan(record.host, token);
+        if (!isCurrent()) return;
+        const settings = getSettings();
+        this.history.observe(record.host, result.snapshot, settings);
+        this.applyScan(record, record, result,
+          result.snapshot ? evaluateSnapshot(result.snapshot, settings).state : result.state, 'npu');
+      } finally {
+        record.refreshing = false;
+        this.changeEmitter.fire();
       }
-      this.log(
-        record.host.alias + ': ' + record.state + ' via ' +
-        result.snapshot.source + ' in ' + result.snapshot.durationMs + ' ms',
-      );
-      if (record.subscribed && record.state === 'idle' && !record.idleNotified) {
-        record.idleNotified = true;
-        void this.notifyIdle(record).catch(error => this.log('Idle notification failed: ' + String(error)));
-      }
+    }
+  }
+
+  private applyScan<Snapshot extends HostSnapshot<AcceleratorDevice, string>>(
+    record: HostRecord, observation: AcceleratorRecord<Snapshot>, result: ScanResult<Snapshot>, state: HostState, type: DeviceType,
+  ): void {
+    if (result.snapshot) {
+      observation.snapshot = result.snapshot;
+      observation.stale = false;
     } else {
-      record.state = result.state;
-      record.error = result.error;
-      record.stale = Boolean(record.snapshot);
-      record.idleStreak = 0;
-      record.idleNotified = false;
-      this.log(record.host.alias + ': ' + result.state + ' - ' + (result.error ?? 'unknown error'));
+      observation.stale = Boolean(observation.snapshot);
     }
-    this.changeEmitter.fire();
-    if (includeContainers && !token?.isCancellationRequested) {
-      await this.scanContainers(record, token);
+    observation.error = result.error;
+    observation.idleStreak = state === 'idle' ? observation.idleStreak + 1 : 0;
+    if (state !== 'idle') observation.idleNotified = false;
+    observation.state = state === 'idle' && observation.idleStreak < getSettings().idleConsecutiveChecks ? 'busy' : state;
+    if (result.snapshot || result.error) {
+      const detail = result.snapshot ? ' via ' + result.snapshot.source + ' in ' + result.snapshot.durationMs + ' ms'
+        : ' - ' + result.error;
+      this.log(record.host.alias + ': ' + type.toUpperCase() + ' ' + observation.state + detail);
     }
-    record.refreshing = false;
-    this.changeEmitter.fire();
+    if (record.subscribed && observation.state === 'idle' && !observation.idleNotified) {
+      observation.idleNotified = true;
+      void this.notifyIdle(record, type).catch(error => this.log('Idle notification failed: ' + String(error)));
+    }
   }
 
   private async scanContainers(record: HostRecord, token?: vscode.CancellationToken): Promise<void> {
     const collector = this.devContainerCollector;
     if (!collector || !getSettings().devContainersEnabled || token?.isCancellationRequested) return;
     const alias = record.host.alias;
-    const existing = this.containerInFlight.get(alias);
+    const existing = this.containerInFlight.get(record);
     if (existing) return existing;
     const task = (async () => {
       const previous = record.devContainers;
@@ -404,19 +450,20 @@ export class MonitorService implements vscode.Disposable {
       }
       this.changeEmitter.fire();
     })();
-    this.containerInFlight.set(alias, task);
+    this.containerInFlight.set(record, task);
     try {
       await task;
     } finally {
-      this.containerInFlight.delete(alias);
+      this.containerInFlight.delete(record);
     }
   }
 
-  private async notifyIdle(record: HostRecord): Promise<void> {
+  private async notifyIdle(record: HostRecord, type: DeviceType): Promise<void> {
     const show = vscode.l10n.t('Show NPU Monitor');
     const unsubscribe = vscode.l10n.t('Unsubscribe');
     const choice = await vscode.window.showInformationMessage(
-      vscode.l10n.t('{0} is idle.', record.host.alias),
+      type === 'gpu' ? vscode.l10n.t('{0} has idle GPUs.', record.host.alias)
+        : vscode.l10n.t('{0} is idle.', record.host.alias),
       show,
       unsubscribe,
     );

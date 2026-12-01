@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Monitor NVIDIA GPUs over SSH using `nvidia-smi`, with per-card idle history, notifications, filtering, and MCP queries alongside Ascend NPU monitoring.
 - Copy MCP connection information, a Claude Code registration command, or a Codex TOML configuration from the MCP status menu.
 
 ## 0.3.0
