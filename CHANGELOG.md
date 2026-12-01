@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Copy MCP connection information, a Claude Code registration command, or a Codex TOML configuration from the MCP status menu.
+
 ## 0.3.0
 
 - Add `npm run docs:capture` to regenerate bilingual README screenshots and animation from the current UI with isolated synthetic data.

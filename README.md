@@ -137,10 +137,15 @@ read cached hosts and containers, or explicitly refresh selected hosts. The serv
 uses an authenticated loopback endpoint (default port `49160`) and stops with the window.
 Only one window can listen on a given port; clients should run in the same environment.
 
-Choose **Copy MCP environment variables** to obtain the endpoint and token. Configure
-your client to use Streamable HTTP with the URL from `NPU_MONITOR_MCP_URL` and an
-`Authorization: Bearer <token>` header using `NPU_MONITOR_MCP_TOKEN`. The copied values
-contain credentials.
+Choose **Copy MCP Configuration…** from the MCP status menu:
+
+- **General Connection Information** copies the server name, URL and Authorization
+  header. Select Streamable HTTP in your client and enter the copied values.
+- **Claude Code Add Command** copies a command to register `npu-monitor` in your
+  Claude Code user configuration. Running it may leave the token in shell history.
+- **Codex Configuration (TOML)** copies a snippet for your user `~/.codex/config.toml`.
+  If `[mcp_servers.npu-monitor]` already exists, update that entry. The snippet
+  contains the token in plaintext, so keep it in your personal configuration.
 
 | Tool | Data |
 | --- | --- |
