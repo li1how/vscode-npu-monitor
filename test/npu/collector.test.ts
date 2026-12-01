@@ -1,3 +1,8 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { buildRemoteScanCommand, NpuCollector, parseRemoteEnvelope } from '../../src/npu/collector.js';
@@ -166,6 +171,44 @@ describe('NPU scan command and protocol', () => {
     expect(command).toContain('command -v npu-smi');
     expect(command).not.toMatch(/systemctl|find \/|docker|kubectl|ss -/);
     expect(command).toContain(' - now + probe_started');
+  });
+
+  it.skipIf(process.platform === 'win32')('probes each Exporter candidate without shell word splitting', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'npu-exporter-probe-'));
+    try {
+      const first = 'http://127.0.0.1:19090/metrics';
+      const second = 'http://10.0.0.5:19091/metrics';
+      const requests = join(dir, 'requests');
+      writeFileSync(join(dir, 'ps'), [
+        '#!/bin/sh',
+        'printf "%s\\n" "1 npu-exporter --ip 127.0.0.1 --port 19090" "2 npu-exporter --ip 10.0.0.5 --port 19091"',
+      ].join('\n'), { mode: 0o700 });
+      writeFileSync(join(dir, 'curl'), [
+        '#!/bin/sh',
+        'for arg do url="$arg"; done',
+        'printf "%s\\n" "$url" >> "$NPU_PROBE_TEST_REQUESTS"',
+        '[ "$url" = "' + second + '" ] || exit 7',
+        "printf '%s\\n' '" + ExporterFixture + "'",
+      ].join('\n'), { mode: 0o700 });
+
+      const command = buildRemoteScanCommand(settings);
+      const shells = [{ executable: '/bin/sh', args: ['-c', 'IFS=\n' + command] }];
+      if (spawnSync('zsh', ['--version']).status === 0) {
+        shells.push({ executable: 'zsh', args: ['-f', '-c', command] });
+      }
+      for (const { executable, args } of shells) {
+        writeFileSync(requests, '');
+        const result = spawnSync(executable, args, {
+          encoding: 'utf8',
+          env: { ...process.env, PATH: dir + delimiter + process.env.PATH, NPU_PROBE_TEST_REQUESTS: requests },
+        });
+        expect(result.status, executable).toBe(0);
+        expect(readFileSync(requests, 'utf8').trim().split('\n'), executable).toEqual([first, second]);
+        expect(parseRemoteEnvelope(result.stdout), executable).toMatchObject({ source: 'exporter', endpoint: second });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('parses framed remote output', () => {
