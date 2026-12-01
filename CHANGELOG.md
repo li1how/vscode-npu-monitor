@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.5.1
+
+- Discard incomplete `npu-smi` output after a timeout or command failure so missing process rows cannot make busy cards appear idle.
+- When several hosts are selected, clicking a host's refresh button scans only that host.
+- Preserve UTF-8 characters split across SSH output chunks.
+- Use consistent NPU Monitor labels in English and Chinese. Keep Find Host, Scan All Hosts, Show Idle History, and Manage MCP service in the Command Palette.
+
 ## 0.5.0
 
 - Share the per-window host limit across manual, scheduled and MCP scans. Suspend collection while SSH configuration is unavailable and preserve subscriptions for excluded hosts.
