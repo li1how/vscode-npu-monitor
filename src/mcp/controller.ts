@@ -6,6 +6,8 @@ import { getSettings } from '../settings.js';
 import { MonitorHttpServer } from './server.js';
 import type { MonitorMcpService } from './types.js';
 
+const SERVER_NAME = 'npu-monitor';
+
 export class McpController implements vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<void>();
   public readonly onDidChange = this.emitter.event;
@@ -32,9 +34,9 @@ export class McpController implements vscode.Disposable {
 
   public configure(): Promise<void> {
     this.queue = this.queue.then(async () => {
+      this.running = false;
       this.update(vscode.l10n.t('Stopping'));
       await this.server.stop();
-      this.running = false;
       this.error = '';
       if (this.disposed) return;
       const config = vscode.workspace.getConfiguration('npuMonitor');
@@ -62,7 +64,7 @@ export class McpController implements vscode.Disposable {
     const items = [
       { label: enabled ? vscode.l10n.t('Disable MCP') : vscode.l10n.t('Enable MCP'), action: 'toggle' },
       { label: vscode.l10n.t('Retry MCP startup'), action: 'retry' },
-      { label: vscode.l10n.t('Copy MCP environment variables'), action: 'copy' },
+      { label: vscode.l10n.t('Copy MCP Configuration…'), action: 'copy' },
       { label: vscode.l10n.t('Show output'), action: 'log' },
     ];
     const selected = await vscode.window.showQuickPick(items);
@@ -73,16 +75,45 @@ export class McpController implements vscode.Disposable {
         }
         await vscode.workspace.getConfiguration('npuMonitor').update('mcp.enabled', !enabled, vscode.ConfigurationTarget.Workspace);
       } else if (selected?.action === 'retry') await this.configure();
-      else if (selected?.action === 'copy') {
-        if (!this.running) {
-          await vscode.window.showInformationMessage(vscode.l10n.t('Start MCP before copying connection settings.')); return;
-        }
-        await vscode.env.clipboard.writeText(`NPU_MONITOR_MCP_URL='${this.url}'\nNPU_MONITOR_MCP_TOKEN='${this.token}'\n`);
-        await vscode.window.showInformationMessage(vscode.l10n.t('Copied MCP credentials. Paste into your private .env file.'));
-      } else if (selected?.action === 'log') this.output.show();
+      else if (selected?.action === 'copy') await this.copyConfiguration();
+      else if (selected?.action === 'log') this.output.show();
     } catch {
       await vscode.window.showErrorMessage(vscode.l10n.t('Unable to update or copy MCP settings.'));
     }
+  }
+
+  private async copyConfiguration(): Promise<void> {
+    if (!this.running || this.disposed) {
+      await vscode.window.showInformationMessage(vscode.l10n.t('Start MCP before copying connection settings.'));
+      return;
+    }
+
+    const selected = await vscode.window.showQuickPick([
+      { label: vscode.l10n.t('General Connection Information'), action: 'general' },
+      { label: vscode.l10n.t('Claude Code Add Command'), action: 'claude' },
+      { label: vscode.l10n.t('Codex Configuration (TOML)'), action: 'codex' },
+    ] as const, { title: vscode.l10n.t('Copy MCP Configuration…') });
+    if (!selected) return;
+    if (!this.running || this.disposed) {
+      await vscode.window.showInformationMessage(vscode.l10n.t('Start MCP before copying connection settings.'));
+      return;
+    }
+
+    const bearer = `Bearer ${this.token}`;
+    let text: string;
+    switch (selected.action) {
+      case 'general':
+        text = `Name: ${SERVER_NAME}\nURL: ${this.url}\nAuthorization: ${bearer}`;
+        break;
+      case 'claude':
+        text = `claude mcp add --transport http --scope user ${SERVER_NAME} ${this.url} --header "Authorization: ${bearer}"`;
+        break;
+      case 'codex':
+        text = `[mcp_servers.${SERVER_NAME}]\nurl = "${this.url}"\nhttp_headers = { Authorization = "${bearer}" }`;
+        break;
+    }
+    await vscode.env.clipboard.writeText(text);
+    await vscode.window.showInformationMessage(vscode.l10n.t('Copied MCP configuration. It contains an access token.'));
   }
 
   public dispose(): void {
