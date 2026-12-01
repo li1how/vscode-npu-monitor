@@ -194,6 +194,8 @@ describe('activation wiring', () => {
     expect(progressReports).toEqual([
       { increment: 50, message: 'alpha (1/2)' }, { increment: 50, message: 'beta (2/2)' },
     ]);
+    await commands.executeCommand('npuMonitor.scanHost', alpha);
+    expect(service.scanAliases).toHaveBeenLastCalledWith(['alpha'], progressToken, expect.any(Function));
     await commands.executeCommand('npuMonitor.scanHost', hostNode('outside'));
     expect(service.scanAliases).toHaveBeenLastCalledWith(['outside'], progressToken, expect.any(Function));
     treeViews[0]!.selection = [];

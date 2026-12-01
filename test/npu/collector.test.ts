@@ -130,6 +130,48 @@ describe('NpuCollector scan', () => {
     expect(result.error).toBe('Unexpected failure');
   });
 
+  it.skipIf(process.platform === 'win32').each([
+    { path: 'direct', exitCode: 124, state: 'timeout' },
+    { path: 'exporter fallback', exitCode: 124, state: 'timeout' },
+    { path: 'direct', exitCode: 7, state: 'error' },
+    { path: 'exporter fallback', exitCode: 0, state: 'unknown' },
+  ])('handles npu-smi exit $exitCode on the $path path', async ({ path, exitCode, state }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'npu-smi-exit-'));
+    try {
+      writeFileSync(join(dir, 'ps'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+      writeFileSync(join(dir, 'npu-smi'), '#!/bin/sh\nprintf "%s\\n" "$NPU_TABLE"\nexit "$NPU_EXIT"\n', { mode: 0o700 });
+      const fullTable = readFileSync(join(__dirname, '..', 'fixtures', 'npu-smi-a5.txt'), 'utf8');
+      // Both cards have zero utilization. A timeout after the process header hides their workers.
+      const truncatedTable = fullTable.slice(0, fullTable.indexOf('| 0 ', fullTable.indexOf('Process id')));
+      let firstCall = true;
+      const collector = new NpuCollector({ run: async (_host, command) => {
+        if (path === 'exporter fallback' && firstCall) {
+          firstCall = false;
+          return { stdout: wrapInEnvelope('exporter', 'invalid metrics'), stderr: '' };
+        }
+        const { status, stdout, stderr } = spawnSync('/bin/sh', ['-c', command], {
+          encoding: 'utf8',
+          env: {
+            ...process.env, PATH: exitCode === 0 ? dir : dir + delimiter + process.env.PATH,
+            NPU_TABLE: exitCode === 0 ? fullTable : truncatedTable, NPU_EXIT: String(exitCode),
+          },
+        });
+        if (status !== 0) throw new Error(stderr);
+        return { stdout, stderr };
+      } }, settings, () => {});
+      const result = await collector.scan(host);
+      expect(result.state).toBe(state);
+      if (exitCode === 0) {
+        expect(result.snapshot?.devices.map(card => card.processCount)).toEqual([1, 1]);
+      } else {
+        expect(result.snapshot).toBeUndefined();
+        expect(result.error).toMatch(exitCode === 124 ? /timed out/i : /code 7/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('falls back to npu-smi when exporter parsing fails', async () => {
     const badExporterOutput = wrapInEnvelope('exporter|http://127.0.0.1:9200/metrics', 'not valid prometheus');
     const npuSmiFallbackOutput = wrapInEnvelope('npu-smi', NpuSmiFixture);

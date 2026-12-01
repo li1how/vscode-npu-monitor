@@ -57,11 +57,14 @@ describe('SSH process execution', () => {
     expect(spawn).toHaveBeenCalledWith('/test/ssh', expect.arrayContaining([
       'BatchMode=yes', 'StrictHostKeyChecking=yes', 'UpdateHostKeys=no', 'npu-smi info',
     ]), { windowsHide: true, shell: false });
-    child.stdout.emit('data', Buffer.from('first\n'));
-    child.stdout.emit('data', Buffer.from('second\n'));
-    child.stderr.emit('data', Buffer.from('warning'));
+    const stdout = Buffer.from('计算卡\n');
+    const stderr = Buffer.from('警告');
+    child.stdout.emit('data', stdout.subarray(0, 1));
+    child.stderr.emit('data', stderr.subarray(0, 2));
+    child.stdout.emit('data', stdout.subarray(1));
+    child.stderr.emit('data', stderr.subarray(2));
     child.emit('close', 0);
-    await expect(result).resolves.toEqual({ stdout: 'first\nsecond\n', stderr: 'warning' });
+    await expect(result).resolves.toEqual({ stdout: '计算卡\n', stderr: '警告' });
     expect(vi.getTimerCount()).toBe(0);
     expect(request.dispose).toHaveBeenCalledOnce();
     request.cancel();
@@ -118,9 +121,12 @@ describe('SSH process execution', () => {
   it.each(['stdout', 'stderr'] as const)('bounds %s output by bytes and terminates once', async stream => {
     const request = cancellation();
     const result = runner.run(makeHost(), 'npu-smi info', 1000, request.token);
-    child[stream].emit('data', Buffer.alloc(4 * 1024 * 1024, 'a'));
+    const tail = Buffer.from('中');
+    child[stream].emit('data', Buffer.alloc(4 * 1024 * 1024 - tail.length, 'a'));
+    child[stream].emit('data', tail.subarray(0, 1));
+    child[stream].emit('data', tail.subarray(1));
     expect(child.kill).not.toHaveBeenCalled();
-    child[stream].emit('data', Buffer.from('中'));
+    child[stream].emit('data', Buffer.from('!'));
     expect(child.kill).toHaveBeenCalledOnce();
     child[stream].emit('data', Buffer.from('more'));
     expect(child.kill).toHaveBeenCalledOnce();
