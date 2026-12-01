@@ -76,7 +76,7 @@ media/               # 图标和演示资源
 - 提交信息使用简短英文，格式为 `[Tag] Brief description`。
 
 真实 SSH 验证必须明确主机范围，使用隔离配置和订阅状态，不修改用户的 SSH config、
-`known_hosts`、密钥或已有订阅。远端只查询 NPU、Docker 元数据和 Dev Container 配置名称；
+`known_hosts`、密钥或已有订阅。远端只查询计算卡状态、Docker 元数据和 Dev Container 配置名称；
 不为测试安装软件、管理服务或创建、启停、删除容器。所有采集路径遵循
 [安全行为](README.zh-CN.md#安全行为)。MCP 凭据仅存 SecretStorage，
 通过用户主动复制交付，不记录到日志；验证不修改真实 MCP 客户端设置。
