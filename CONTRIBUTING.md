@@ -81,8 +81,8 @@ media/               # Icons and demo assets
 
 Real SSH validation requires an explicitly selected host scope. Use isolated
 configuration and subscription state; leave SSH configuration, `known_hosts`, keys
-and existing subscriptions untouched. Remote checks may only read NPU and Docker
-metadata and Dev Container configuration names. Do not install software, manage
+and existing subscriptions untouched. Remote checks may only read accelerator status,
+Docker metadata and Dev Container configuration names. Do not install software, manage
 services or create, start, stop or delete containers for testing. Follow the
 [security behavior](https://github.com/li1how/vscode-npu-monitor/blob/main/README.md#security) for all collection paths. MCP credentials
 stay in SecretStorage and are only delivered through user-initiated copying;
