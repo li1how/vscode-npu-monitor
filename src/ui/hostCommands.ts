@@ -58,22 +58,22 @@ export function registerHostCommands(
   tree: Pick<vscode.TreeView<MonitorNode>, 'selection'>,
   output: Pick<vscode.OutputChannel, 'show'>,
 ): vscode.Disposable[] {
-  const scanSelection = async (node: HostNode | undefined, showEmpty: boolean): Promise<void> => {
-    const aliases = contextSelection(tree.selection, node,
-      (item): item is HostNode => item instanceof HostNode, item => item.record.host.alias)
-      .map(item => item.record.host.alias);
-    if (!aliases.length) {
-      if (showEmpty) void vscode.window.showInformationMessage(vscode.l10n.t('Select one or more hosts first.'));
+  const scanHosts = async (node: HostNode | undefined, scope: 'host' | 'selection'): Promise<void> => {
+    const hosts = scope === 'host' && node instanceof HostNode ? [node] : contextSelection(
+      tree.selection, node, (item): item is HostNode => item instanceof HostNode, item => item.record.host.alias);
+    if (!hosts.length) {
+      if (scope === 'selection') void vscode.window.showInformationMessage(vscode.l10n.t('Select one or more hosts first.'));
       return;
     }
+    const aliases = hosts.map(item => item.record.host.alias);
     await runWithProgress(vscode.l10n.t('Scanning selected hosts'),
       (token, report) => service.scanAliases(aliases, token, report));
   };
   return [
     vscode.commands.registerCommand('npuMonitor.scanAll', () => runWithProgress(
       vscode.l10n.t('Scanning all hosts'), (token, report) => service.scanAll(token, report))),
-    vscode.commands.registerCommand('npuMonitor.scanHost', (node?: HostNode) => scanSelection(node, false)),
-    vscode.commands.registerCommand('npuMonitor.scanSelected', (node?: HostNode) => scanSelection(node, true)),
+    vscode.commands.registerCommand('npuMonitor.scanHost', (node?: HostNode) => scanHosts(node, 'host')),
+    vscode.commands.registerCommand('npuMonitor.scanSelected', (node?: HostNode) => scanHosts(node, 'selection')),
     vscode.commands.registerCommand('npuMonitor.showIdleHistory', async (node?: HostNode) => {
       let alias = node?.record.host.alias;
       if (!alias) {
