@@ -14,14 +14,32 @@ import type {
 const SOURCE_MARKER = '__NPU_MONITOR_SOURCE__';
 const DATA_BEGIN = '__NPU_MONITOR_DATA_BEGIN__';
 const DATA_END = '__NPU_MONITOR_DATA_END__';
+const FIND_NPU_SMI = 'npu_smi_path="$(command -v npu-smi 2>/dev/null || true)"';
+
+function collectNpuSmi(timeoutSeconds: number): string {
+  const timeout = Math.max(1, Math.floor(timeoutSeconds));
+  return [
+    'if [ -z "$npu_smi_path" ]; then',
+    '  printf "' + SOURCE_MARKER + 'none\\n' + DATA_BEGIN + '\\nnpu-smi was not found.\\n' + DATA_END + '\\n"',
+    '  exit 0',
+    'fi',
+    'if command -v timeout >/dev/null 2>&1; then',
+    '  npu_output="$(timeout ' + timeout + 's "$npu_smi_path" info 2>&1)"',
+    'else',
+    '  npu_output="$("$npu_smi_path" info 2>&1)"',
+    'fi',
+    'smi_exit=$?',
+    'if [ "$smi_exit" -ne 0 ]; then npu_output=""; fi',
+    'printf "' + SOURCE_MARKER + 'npu-smi|%s\\n' + DATA_BEGIN + '\\n%s\\n' + DATA_END + '\\n" "$smi_exit" "$npu_output"',
+  ].join('\n');
+}
 
 export function buildRemoteScanCommand(settings: MonitorSettings): string {
   const probeTimeout = Math.max(1, Math.floor(settings.exporterProbeTimeoutSeconds));
-  const npuSmiTimeout = Math.max(1, Math.floor(settings.npuSmiTimeoutSeconds));
   const lines = [
     'export LC_ALL=C',
     'exporter_lines="$(ps -eo pid=,comm=,args= 2>/dev/null | awk \'$2=="npu-exporter" || $2=="npu_exporter"\')"',
-    'npu_smi_path="$(command -v npu-smi 2>/dev/null || true)"',
+    FIND_NPU_SMI,
     'printf "__NPU_MONITOR_CAPS_BEGIN__\\n%s\\n__NPU_MONITOR_NPU_SMI__%s\\n__NPU_MONITOR_CAPS_END__\\n" "$exporter_lines" "$npu_smi_path"',
     'endpoints="$(printf \'%s\\n\' "$exporter_lines" | awk \'{ ip="127.0.0.1"; port=""; for(i=3;i<=NF;i++){ token=$i; if(token ~ /^--?ip=/){ sub(/^--?ip=/,"",token); ip=token } else if((token=="-ip" || token=="--ip") && i<NF){ ip=$(i+1) } if(token ~ /^--?port=/){ sub(/^--?port=/,"",token); port=token } else if((token=="-port" || token=="--port") && i<NF){ port=$(i+1) } } if(port ~ /^[0-9]+$/ && port>0 && port<65536){ priority=2; connect_ip=ip; if(ip=="127.0.0.1" || ip=="localhost"){ priority=0 } else if(ip=="0.0.0.0" || ip=="::" || ip=="*"){ priority=1; connect_ip="127.0.0.1" } print priority "|" connect_ip "|" port } }\' | sort -t"|" -k1,1n -u | head -n 2)"',
     'if [ -n "$endpoints" ] && command -v curl >/dev/null 2>&1; then',
@@ -41,34 +59,9 @@ export function buildRemoteScanCommand(settings: MonitorSettings): string {
     '$endpoints',
     'NPU_MONITOR_EXPORTER_ENDPOINTS',
     'fi',
-    'if [ -n "$npu_smi_path" ]; then',
-    '  if command -v timeout >/dev/null 2>&1; then',
-    '    npu_output="$(timeout ' + npuSmiTimeout + 's "$npu_smi_path" info 2>&1 || true)"',
-    '  else',
-    '    npu_output="$("$npu_smi_path" info 2>&1 || true)"',
-    '  fi',
-    '  if printf \'%s\\n\' "$npu_output" | grep -q "npu-smi"; then',
-    '    printf "' + SOURCE_MARKER + 'npu-smi\\n' + DATA_BEGIN + '\\n%s\\n' + DATA_END + '\\n" "$npu_output"',
-    '    exit 0',
-    '  fi',
-    'fi',
-    'printf "' + SOURCE_MARKER + 'none\\n' + DATA_BEGIN + '\\nNo usable NPU-Exporter or npu-smi was found.\\n' + DATA_END + '\\n"',
+    collectNpuSmi(settings.npuSmiTimeoutSeconds),
   ];
   return lines.join('\n');
-}
-
-function npuSmiOnlyCommand(timeoutSeconds: number): string {
-  const timeout = Math.max(1, Math.floor(timeoutSeconds));
-  return [
-    'export LC_ALL=C',
-    'npu_smi_path="$(command -v npu-smi 2>/dev/null || true)"',
-    'if [ -n "$npu_smi_path" ]; then',
-    '  npu_output="$(timeout ' + timeout + 's "$npu_smi_path" info 2>&1 || true)"',
-    '  printf "' + SOURCE_MARKER + 'npu-smi\\n' + DATA_BEGIN + '\\n%s\\n' + DATA_END + '\\n" "$npu_output"',
-    'else',
-    '  printf "' + SOURCE_MARKER + 'none\\n' + DATA_BEGIN + '\\nnpu-smi was not found.\\n' + DATA_END + '\\n"',
-    'fi',
-  ].join('\n');
 }
 
 interface RemoteEnvelope {
@@ -85,6 +78,7 @@ export function parseRemoteEnvelope(stdout: string): RemoteEnvelope {
   const sourceValue = sourceLine.slice(SOURCE_MARKER.length);
   const separator = sourceValue.indexOf('|');
   const sourceText = separator >= 0 ? sourceValue.slice(0, separator) : sourceValue;
+  const detail = separator >= 0 ? sourceValue.slice(separator + 1) : undefined;
   if (sourceText !== 'exporter' && sourceText !== 'npu-smi' && sourceText !== 'none') {
     throw new Error('Remote scan reported an unknown source: ' + sourceText);
   }
@@ -93,12 +87,16 @@ export function parseRemoteEnvelope(stdout: string): RemoteEnvelope {
   if (begin < 0 || end < 0) {
     throw new Error('Remote scan output did not contain a complete data section.');
   }
+  if (sourceText === 'npu-smi' && detail !== undefined && detail !== '0') {
+    if (detail === '124') throw new SshExecutionError('timeout', 'npu-smi info timed out.', '');
+    throw new Error('npu-smi info exited with code ' + detail + '.');
+  }
   const data = stdout.slice(begin + DATA_BEGIN.length, end)
     .replace(/^\r?\n/, '')
     .trimEnd();
   return {
     source: sourceText,
-    endpoint: separator >= 0 ? sourceValue.slice(separator + 1) : undefined,
+    endpoint: sourceText === 'exporter' ? detail : undefined,
     data,
   };
 }
@@ -142,7 +140,7 @@ export class NpuCollector {
             (error instanceof Error ? error.message : String(error)));
           const fallback = await this.runner.run(
             host,
-            npuSmiOnlyCommand(this.settings.npuSmiTimeoutSeconds),
+            ['export LC_ALL=C', FIND_NPU_SMI, collectNpuSmi(this.settings.npuSmiTimeoutSeconds)].join('\n'),
             (this.settings.connectTimeoutSeconds + this.settings.npuSmiTimeoutSeconds + 3) * 1000,
             cancellationToken,
           );
