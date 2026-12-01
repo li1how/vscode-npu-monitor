@@ -317,11 +317,75 @@
       ],
       "commandPalette": [
         {
+          "command": "npuMonitor.reloadConfig",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.scanHost",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.scanSelected",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.subscribeHost",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.unsubscribeHost",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.openSshTerminal",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.selectSshConfig",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.openSettings",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.showOutput",
+          "when": "false"
+        },
+        {
           "command": "npuMonitor.openDevContainer",
           "when": "false"
         },
         {
           "command": "npuMonitor.openSshWindow",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.copyHostInfo",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.copyContainerInfo",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.copyContainerSummary",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.filterHosts",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.clearHostFilter",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.favoriteHost",
+          "when": "false"
+        },
+        {
+          "command": "npuMonitor.unfavoriteHost",
           "when": "false"
         },
         {
