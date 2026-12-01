@@ -117,6 +117,7 @@ export const progressRequests: unknown[] = [];
 const progressCancellation = new EventEmitter<void>();
 export const progressToken = { isCancellationRequested: false, onCancellationRequested: progressCancellation.event };
 export const ProgressLocation = { Notification: 15 };
+export const ViewColumn = { Active: -1 };
 export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 };
 const configurationChanges = new EventEmitter<vscode.ConfigurationChangeEvent>();
 
@@ -175,6 +176,16 @@ export class TestQuickPick<T extends { label: string }> {
 
 export const window = {
   quickPickAction: '',
+  createWebviewPanel() {
+    const visibility = new EventEmitter<void>();
+    const closed = new EventEmitter<void>();
+    return {
+      visible: true, webview: { html: '' },
+      onDidChangeViewState: visibility.event, onDidDispose: closed.event,
+      setVisible(value: boolean) { this.visible = value; visibility.fire(); },
+      dispose() { closed.fire(); visibility.dispose(); closed.dispose(); },
+    };
+  },
   createOutputChannel(): TestOutputChannel {
     const output = new TestOutputChannel();
     outputChannels.push(output);

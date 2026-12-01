@@ -51,6 +51,7 @@ function createActivationService(records: HostRecord[] = []) {
     getIdleHistory: (alias: string) => ({ alias, retentionDays: 7, cards: [] }),
     initialize: vi.fn(async () => {}),
     reloadConfig: vi.fn(async () => {}),
+    notifySettingsChanged: () => changes.fire(),
     restartTimer: vi.fn(),
     scanAll: vi.fn<MonitorService['scanAll']>().mockResolvedValue(),
     scanAliases: vi.fn<MonitorService['scanAliases']>().mockResolvedValue(),
@@ -75,11 +76,10 @@ describe('extension commands', () => {
     const environment = currentSshEnvironment(mockEnv.remoteName);
     const expectedSshPath = detectSshExecutablePath('', environment);
     expect(executedCommands).toEqual([]);
-    expect(executedCommands).not.toContain('vscode.openFolder');
     expect(createdTerminals).toHaveLength(1);
     expect(createdTerminals[0]?.shown).toBe(true);
     expect(createdTerminals[0]?.options).toMatchObject({
-      name: 'NPU SSH: alpha',
+      name: 'SSH: alpha',
       shellPath: expectedSshPath,
       shellArgs: [
         '-F',
@@ -203,17 +203,33 @@ describe('activation wiring', () => {
     expect(informationMessages).toEqual(['Select one or more hosts first.']);
   });
 
-  it('routes configuration events and disposes commands, timers and listeners', async () => {
+  it('routes settings to the affected components, including changes saved together', async () => {
     await activate(context);
+    const refresh = vi.fn();
+    const listener = treeViews[0]!.provider.onDidChangeTreeData!(refresh);
     await fireConfigurationChange('editor.fontSize');
+    expect(refresh).not.toHaveBeenCalled();
+    await fireConfigurationChange('npuMonitor.containers.workspacePaths');
+    expect(refresh).toHaveBeenCalledOnce();
+    await fireConfigurationChange('npuMonitor.idleHistoryRetentionDays');
+    expect(refresh).toHaveBeenCalledTimes(2);
     expect(service.reloadConfig).not.toHaveBeenCalled();
-    await fireConfigurationChange('remote.SSH.configFile');
-    expect(service.reloadConfig).toHaveBeenCalledWith(false);
-    expect(service.restartTimer).toHaveBeenCalledOnce();
     await fireConfigurationChange('npuMonitor.mcp.port');
     expect(mcp.configure).toHaveBeenCalledTimes(2);
+    expect(service.reloadConfig).not.toHaveBeenCalled();
+    expect(service.restartTimer).not.toHaveBeenCalled();
+    await fireConfigurationChange('remote.SSH.configFile');
+    expect(service.reloadConfig).toHaveBeenCalledWith(false);
+    expect(service.restartTimer).not.toHaveBeenCalled();
+    await fireConfigurationChange('npuMonitor.mcp.enabled', 'npuMonitor.pollIntervalSeconds', 'npuMonitor.connectTimeoutSeconds');
     expect(service.reloadConfig).toHaveBeenCalledTimes(2);
-    expect(service.restartTimer).toHaveBeenCalledTimes(2);
+    expect(service.restartTimer).toHaveBeenCalledOnce();
+    expect(mcp.configure).toHaveBeenCalledTimes(3);
+    listener.dispose();
+  });
+
+  it('disposes commands, timers and listeners', async () => {
+    await activate(context);
     expect(vi.getTimerCount()).toBe(1);
     context.subscriptions.splice(0).reverse().forEach(disposable => disposable.dispose());
     expect(registeredCommands.size).toBe(0);
@@ -223,6 +239,6 @@ describe('activation wiring', () => {
     expect(treeViews[0]?.disposed).toBe(true);
     expect(outputChannels[0]?.disposed).toBe(true);
     await fireConfigurationChange('npuMonitor.pollIntervalSeconds');
-    expect(service.reloadConfig).toHaveBeenCalledTimes(2);
+    expect(service.restartTimer).not.toHaveBeenCalled();
   });
 });

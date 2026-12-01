@@ -1,6 +1,6 @@
 import { parseXml, XmlCdata, XmlElement, XmlText } from '@rgrove/parse-xml';
 
-import type { GpuDevice, NpuProcess } from '../types.js';
+import type { GpuDevice, DeviceProcess } from '../types.js';
 
 function elements(node: XmlElement, name: string): XmlElement[] {
   return node.children.filter((child): child is XmlElement => child instanceof XmlElement && child.name === name);
@@ -22,11 +22,11 @@ function measure(value: string | undefined, unit: string): number | undefined {
   return /^-?\d+(?:\.\d+)?$/.test(number) && Number.isFinite(Number(number)) ? Number(number) : undefined;
 }
 
-function readProcesses(device: XmlElement): { processes: NpuProcess[]; processCount?: number } {
+function readProcesses(device: XmlElement): { processes: DeviceProcess[]; processCount?: number } {
   const section = elements(device, 'processes')[0];
   if (!section) return { processes: [] };
   const rows = elements(section, 'process_info');
-  const processes = new Map<string, NpuProcess>();
+  const processes = new Map<string, DeviceProcess>();
   let complete = section.children.every(child => child instanceof XmlElement
     ? child.name === 'process_info'
     : !(child instanceof XmlText || child instanceof XmlCdata) || child.text.trim() === '');

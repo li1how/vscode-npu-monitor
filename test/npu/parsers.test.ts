@@ -44,10 +44,6 @@ describe('NPU status parsers', () => {
       hbmTotalMb: 65536,
       processCount: 0,
     });
-  });
-
-  it('parses second A3 chip with correct id', () => {
-    const result = parseNpuSmiInfo(fixture('npu-smi-a3.txt'));
     expect(result.devices[1]).toMatchObject({
       id: '1',
       model: 'Ascend910',
@@ -56,6 +52,22 @@ describe('NPU status parsers', () => {
       hbmTotalMb: 65536,
       processCount: 0,
     });
+  });
+
+  it.each([['a3', 3143], ['a5', 90129]] as const)('preserves %s HBM metrics when utilization is unavailable', (model, used) => {
+    const text = fixture('npu-smi-' + model + '.txt').replace(/\| 0(\s+0\s*\/\s*0\s+)/, '| -$1');
+    const result = parseNpuSmiInfo(text);
+    expect(result.partial).toBe(true);
+    expect(result.devices[0]).toMatchObject({ utilizationPercent: undefined, hbmUsedMb: used });
+  });
+
+  it.each(['a3', 'a5'])('retains %s metrics without confirming zero processes when the process table is missing', model => {
+    const lines = fixture('npu-smi-' + model + '.txt').split('\n');
+    const result = parseNpuSmiInfo(lines.slice(0, lines.findIndex(line => line.includes('Process id'))).join('\n'));
+    expect(result.partial).toBe(true);
+    expect(result.devices).toHaveLength(2);
+    expect(result.devices[0]?.utilizationPercent).toBe(0);
+    expect(result.devices.every(device => device.processCount === undefined)).toBe(true);
   });
 
   it('maps A3 processes from NPU and chip coordinates to physical device ids', () => {

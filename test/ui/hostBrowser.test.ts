@@ -1,9 +1,9 @@
 import type * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { IdleHistoryStore } from '../../src/npu/history.js';
+import { IdleHistoryStore } from '../../src/accelerators/history.js';
 import { getSettings } from '../../src/settings.js';
-import type { HostRecord, HostState } from '../../src/types.js';
+import type { DeviceType, HostRecord, HostState } from '../../src/types.js';
 import { HostBrowser } from '../../src/ui/hostBrowser.js';
 import { findHost, registerHostBrowserActions, selectedHostRecords } from '../../src/ui/hostBrowserActions.js';
 import { HostNode, McpNode, StatusNode, type MonitorNode } from '../../src/ui/nodes.js';
@@ -25,10 +25,12 @@ function record(alias = 'node-1', state: HostState = 'unknown'): HostRecord {
 function setup(records: HostRecord[] = [], state = memory()) {
   const changes = new EventEmitter<void>();
   const history = new IdleHistoryStore(memory());
+  const gpuHistory = new IdleHistoryStore(memory());
   const service = {
     getRecords: () => [...records],
-    getIdleHistory: (alias: string, time = Date.now(), includeBins = true) => history.getHistory(alias, getSettings(), time,
-      records.find(item => item.host.alias === alias)?.host, includeBins),
+    getIdleHistory: (alias: string, time = Date.now(), includeBins = true, type: DeviceType = 'npu') =>
+      (type === 'gpu' ? gpuHistory : history).getHistory(alias, getSettings(), time,
+        records.find(item => item.host.alias === alias)?.host, includeBins),
     onDidChange: changes.event,
     scanAliases: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(),
   };
@@ -47,7 +49,7 @@ function setup(records: HostRecord[] = [], state = memory()) {
     changes.fire();
     return item;
   };
-  return { browser, records, changes, history, service, state, observed };
+  return { browser, records, changes, history, gpuHistory, service, state, observed };
 }
 
 function tree(selection: readonly MonitorNode[] = []) {
@@ -103,8 +105,8 @@ describe('host preferences', () => {
   });
 });
 
-describe('cached host filters and NPU summaries', () => {
-  it('supports all six filters with overlapping errors and expiry, independent of Docker', async () => {
+describe('cached host filters and accelerator summaries', () => {
+  it('keeps favorites, subscriptions and device status independent of Docker', async () => {
     const { browser, observed, records, changes } = setup();
     const idle = observed('idle');
     idle.subscribed = true;
@@ -140,14 +142,21 @@ describe('cached host filters and NPU summaries', () => {
     },
   );
 
-  it('includes stale and failed GPU data alongside healthy NPU data', () => {
-    const item = record('mixed', 'busy');
+  it('uses each accelerator’s own idle history and keeps failed GPUs in the error and stale filters', () => {
+    const { browser, observed, gpuHistory } = setup();
+    const npuIdle = observed('npu-idle');
+    const item = observed('mixed', 0, [80]);
     item.gpu = {
-      state: 'timeout', refreshing: false, stale: true, idleStreak: 0, idleNotified: false,
+      state: 'idle', refreshing: false, stale: false, idleStreak: 0, idleNotified: false,
       snapshot: { source: 'nvidia-smi', collectedAt: now, durationMs: 1, partial: false,
-        devices: [{ id: 'GPU-abcd', index: 0, health: 'OK', migEnabled: false, processes: [] }] },
+        devices: [{ id: 'GPU-abcd', index: 0, health: 'OK', migEnabled: false,
+          utilizationPercent: 0, processCount: 0, processes: [] }] },
     };
-    const { browser } = setup([item]);
+    gpuHistory.observe(item.host, item.gpu.snapshot, getSettings());
+    expect(browser.records('idle')).toEqual([npuIdle]);
+    expect(browser.records('idleGpu')).toEqual([item]);
+    item.gpu.state = 'timeout';
+    item.gpu.stale = true;
     expect(browser.records('errors')).toEqual([item]);
     expect(browser.records('stale')).toEqual([item]);
     expect(browser.records('idleGpu')).toEqual([]);

@@ -3,6 +3,10 @@ export const DEVICE_TYPES = ['npu', 'gpu'] as const;
 export type DeviceType = typeof DEVICE_TYPES[number];
 export type RefreshScope = 'devices' | 'containers' | 'all';
 
+export class RefreshError extends Error {
+  public constructor(public readonly code: 'UNKNOWN_HOST' | 'CONTAINERS_DISABLED', message: string) { super(message); }
+}
+
 export const HOST_STATES = [
   'unknown', 'refreshing', 'idle', 'busy', 'partial', 'unhealthy', 'unreachable',
   'timeout', 'authError', 'hostKeyError', 'unsupported', 'error', 'missingConfig',
@@ -22,7 +26,7 @@ export interface SshHost {
   useAlias: boolean;
 }
 
-export interface NpuProcess {
+export interface DeviceProcess {
   pid: string;
   name?: string;
   memoryMb?: number;
@@ -37,7 +41,7 @@ export interface AcceleratorDevice {
   powerW?: number;
   busId?: string;
   processCount?: number;
-  processes: NpuProcess[];
+  processes: DeviceProcess[];
 }
 
 export interface NpuDevice extends AcceleratorDevice {

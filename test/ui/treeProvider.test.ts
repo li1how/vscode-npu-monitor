@@ -2,19 +2,17 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { ContainerNode, DeviceNode, HostNode } from '../../src/ui/nodes.js';
 import { NpuTreeProvider } from '../../src/ui/treeProvider.js';
-import type { DevContainer, HostRecord } from '../../src/types.js';
-import { makeDevice, makeRecord } from '../helpers/fixtures.js';
+import type { CardHistoryView } from '../../src/accelerators/history.js';
+import type { DevContainer, DeviceType, GpuDevice, HostRecord } from '../../src/types.js';
+import { makeDevice, makeHost, makeRecord } from '../helpers/fixtures.js';
 import { configurationValues, resetVscodeMock } from '../mocks/vscode.js';
 
-function makeService(records: HostRecord[]): {
-  getRecords: () => HostRecord[];
-  getIdleHistory: (alias: string) => { alias: string; retentionDays: number; cards: [] };
-  onDidChange: (listener: () => void) => { dispose: () => void };
-} {
+function makeService(records: HostRecord[], history: Partial<Record<DeviceType, CardHistoryView[]>> = {}) {
   return {
     getRecords: () => records,
-    getIdleHistory: alias => ({ alias, retentionDays: 7, cards: [] }),
-    onDidChange: () => ({ dispose: () => { /* noop */ } }),
+    getIdleHistory: (alias: string, _now?: number, _includeBins?: boolean, type: DeviceType = 'npu') =>
+      ({ alias, retentionDays: 7, cards: history[type] ?? [] }),
+    onDidChange: () => ({ dispose() {} }),
   };
 }
 
@@ -23,80 +21,29 @@ describe('NpuTreeProvider', () => {
     resetVscodeMock();
     configurationValues.set('npuMonitor.devContainers.enabled', false);
   });
-  it('returns HostNode items for all records at the root level', () => {
-
-    const records = [makeRecord({ host: { ...makeRecord().host, alias: 'alpha' } }),
-      makeRecord({ host: { ...makeRecord().host, alias: 'beta' } })];
-    const provider = new NpuTreeProvider(makeService(records));
-    const children = provider.getChildren();
-    expect(children).toHaveLength(2);
-    expect(children[0]).toBeInstanceOf(HostNode);
-    expect(children[1]).toBeInstanceOf(HostNode);
-    provider.dispose();
-  });
-
-  it('returns DeviceNode items when expanding a HostNode with a snapshot', () => {
-
-    const device = makeDevice();
-    const record = makeRecord({
-      state: 'idle',
-      snapshot: {
-        source: 'npu-smi',
-        devices: [device],
-        partial: false,
-        collectedAt: Date.now(),
-        durationMs: 1,
-      },
-    });
-    const provider = new NpuTreeProvider(makeService([record]));
-    const hostNode = new HostNode(record);
-    const children = provider.getChildren(hostNode);
-    expect(children).toHaveLength(1);
-    expect(children[0]).toBeInstanceOf(DeviceNode);
-    provider.dispose();
-  });
-
-  it('returns no children when a HostNode has no snapshot', () => {
-
-    const record = makeRecord();
-    const provider = new NpuTreeProvider(makeService([record]));
-    const hostNode = new HostNode(record);
-    const children = provider.getChildren(hostNode);
-    expect(children).toHaveLength(0);
-    provider.dispose();
-  });
-
-  it('provides root parents so host search can reveal host nodes', () => {
-    const record = makeRecord();
-    const provider = new NpuTreeProvider(makeService([record]));
-    expect(provider.getParent(new HostNode(record))).toBeUndefined();
-    expect(provider.getParent(new DeviceNode(record, makeDevice()))).toBeInstanceOf(HostNode);
-    provider.dispose();
-  });
-
-  it('returns no children for a DeviceNode (leaf node)', () => {
-
-    const record = makeRecord();
-    const provider = new NpuTreeProvider(makeService([record]));
-    const deviceNode = new DeviceNode(record, makeDevice());
-    expect(provider.getChildren(deviceNode)).toHaveLength(0);
-    provider.dispose();
-  });
-
-  it('produces correct context value for subscribed vs unsubscribed host items', () => {
-
-    const subscribedRecord = makeRecord({ subscribed: true });
-    const unsubscribedRecord = makeRecord({ subscribed: false });
-    const provider = new NpuTreeProvider(makeService([]));
-    const subscribedItem = provider.getTreeItem(new HostNode(subscribedRecord));
-    const unsubscribedItem = provider.getTreeItem(new HostNode(unsubscribedRecord));
-    expect(subscribedItem.contextValue).toBe('npuHostSubscribed');
-    expect(unsubscribedItem.contextValue).toBe('npuHostUnsubscribed');
+  it('renders host roots and direct device leaves when container monitoring is disabled', () => {
+    const device = makeDevice({ utilizationPercent: 75, hbmUsedMb: 16000, hbmTotalMb: 65536, processCount: 2 });
+    const alpha = makeRecord({ subscribed: true, snapshot: { source: 'npu-smi',
+      devices: [device], partial: false, collectedAt: Date.now(), durationMs: 1 } });
+    const beta = makeRecord({ host: makeHost({ alias: 'beta' }) });
+    const provider = new NpuTreeProvider(makeService([alpha, beta]));
+    const roots = provider.getChildren();
+    expect(roots).toEqual([new HostNode(alpha), new HostNode(beta)]);
+    expect(roots.map(node => provider.getTreeItem(node).contextValue)).toEqual(['npuHostSubscribed', 'npuHostUnsubscribed']);
+    expect(provider.getParent(roots[0]!)).toBeUndefined();
+    expect(provider.getChildren(roots[1])).toEqual([]);
+    const [card] = provider.getChildren(roots[0]);
+    expect(card).toEqual(new DeviceNode(alpha, device));
+    expect(provider.getChildren(card)).toEqual([]);
+    expect(provider.getParent(card!)).toEqual(roots[0]);
+    const item = provider.getTreeItem(card!);
+    expect(item.contextValue).toBe('npuDevice');
+    expect(item.description).toContain('75% · 16000/65536 MB');
+    expect(item.description).toContain('2 processes');
     provider.dispose();
   });
 
   it('keeps the idle ratio and time in host description and moves source to the tooltip', () => {
-
     const record = makeRecord({
       state: 'idle',
       snapshot: {
@@ -138,38 +85,86 @@ describe('NpuTreeProvider', () => {
     provider.dispose();
   });
 
-  it('shows refreshing text when record is refreshing', () => {
-
+  it('keeps the host spinning until both accelerator collectors finish their initial scan', () => {
     const record = makeRecord({ refreshing: true });
     const provider = new NpuTreeProvider(makeService([record]));
+    const item = () => provider.getTreeItem(new HostNode(record));
+    expect(item().description).toContain('Refreshing');
+    expect(item().iconPath).toMatchObject({ id: 'sync~spin' });
+    record.refreshing = false;
+    record.state = 'unsupported';
+    record.gpu = { state: 'unknown', refreshing: true, stale: false, idleStreak: 0, idleNotified: false };
+    expect(item().iconPath).toMatchObject({ id: 'sync~spin' });
+    expect(item().description).toBe('Refreshing');
+    record.gpu.refreshing = false;
+    record.gpu.state = 'unsupported';
+    expect(item().iconPath).toMatchObject({ id: 'error' });
+    provider.dispose();
+  });
+
+  it.each(['npu', 'gpu'] as const)('requires a current matching observation to show %s card activity', type => {
+    const now = Date.now();
+    const gpu: GpuDevice = { ...makeDevice(), id: 'GPU-abcd', index: 0, migEnabled: false,
+      memoryUsedMiB: 125, memoryTotalMiB: 256 };
+    const record = makeRecord({ state: type === 'gpu' ? 'unsupported' : 'idle' });
+    const snapshot = { partial: false, collectedAt: now, durationMs: 1 };
+    if (type === 'gpu') {
+      record.gpu = { state: 'idle', refreshing: false, stale: false, idleStreak: 1, idleNotified: false,
+        snapshot: { ...snapshot, source: 'nvidia-smi', devices: [gpu] } };
+    } else {
+      record.snapshot = { ...snapshot, source: 'exporter', devices: [makeDevice()] };
+    }
+    const observation = record.gpu ?? record;
+    const device = observation.snapshot!.devices[0]!;
+    const history: CardHistoryView = { id: device.id, state: 'idle', observedAt: now, idleSince: now - 60000, bins: [] };
+    const provider = new NpuTreeProvider(makeService([record], { [type]: [history] }));
+    const item = () => provider.getTreeItem(new DeviceNode(record, device));
+
+    // The last successful observation stays current while the next scan is running.
+    observation.refreshing = true;
+    expect(item().iconPath).toMatchObject({ id: 'circle-filled' });
+    expect(item().description).toContain('Idle for 1 min');
+    if (type === 'gpu') {
+      expect(item().description).toContain('125/256 MiB');
+      expect(provider.getChildren(new HostNode(record)).map(node => provider.getTreeItem(node).label)).toEqual(['GPU']);
+      expect((provider.getTreeItem(new HostNode(record)).tooltip as { value: string }).value).toContain('Source: nvidia-smi');
+    }
+    observation.refreshing = false;
+    for (const change of [
+      { stale: true }, { partial: true }, { collectedAt: now - 361000, observedAt: now - 361000 },
+      { observedAt: now - 1000 },
+    ]) {
+      observation.stale = change.stale ?? false;
+      observation.snapshot!.partial = change.partial ?? false;
+      observation.snapshot!.collectedAt = change.collectedAt ?? now;
+      history.observedAt = change.observedAt ?? now;
+      expect(item().iconPath).toMatchObject({ id: 'question' });
+      expect(item().description).not.toContain('Idle for');
+    }
+    device.processCount = undefined;
+    expect(item().description).toContain('Process count unknown');
+    provider.dispose();
+  });
+
+  it('shows both observations and flags the failing accelerator on a mixed host', () => {
+    const snapshot = { partial: false, collectedAt: Date.now(), durationMs: 1 };
+    const record = makeRecord({ state: 'idle', snapshot: { ...snapshot, source: 'exporter', devices: [makeDevice()] },
+      gpu: { state: 'timeout', refreshing: false, stale: true, idleStreak: 0, idleNotified: false,
+        error: 'GPU [timed out](some-url)',
+        snapshot: { ...snapshot, source: 'nvidia-smi', devices: [{ ...makeDevice(), id: 'GPU-abcd', index: 0, migEnabled: false }] } } });
+    const provider = new NpuTreeProvider(makeService([record]));
     const item = provider.getTreeItem(new HostNode(record));
-    expect(item.description as string).toContain('Refreshing');
-    provider.dispose();
-  });
-
-  it('produces device tree items with utilization and memory in description', () => {
-
-    const record = makeRecord();
-    const device = makeDevice({
-      utilizationPercent: 75,
-      hbmUsedMb: 16000,
-      hbmTotalMb: 65536,
-      processCount: 2,
-    });
-    const provider = new NpuTreeProvider(makeService([record]));
-    const item = provider.getTreeItem(new DeviceNode(record, device));
-    expect(item.description as string).toContain('75%');
-    expect(item.description as string).toContain('16000/65536 MB');
-    expect(item.description as string).toContain('2 processes');
-    provider.dispose();
-  });
-
-  it('sets npuDevice context value on device tree items', () => {
-
-    const record = makeRecord();
-    const provider = new NpuTreeProvider(makeService([record]));
-    const item = provider.getTreeItem(new DeviceNode(record, makeDevice()));
-    expect(item.contextValue).toBe('npuDevice');
+    expect(item.iconPath).toMatchObject({ id: 'error' });
+    const tooltip = (item.tooltip as { value: string }).value;
+    expect(tooltip).toContain('NPU\nStatus: Idle\nSource: Exporter');
+    expect(tooltip).toContain('GPU\nStatus: Timed out\nSource: nvidia-smi');
+    expect(tooltip).toContain('GPU \\[timed out\\]');
+    record.gpu!.snapshot = undefined;
+    expect(provider.getTreeItem(new HostNode(record)).description).toContain('GPU · Timed out');
+    record.state = 'timeout';
+    record.error = 'NPU scan timed out';
+    expect((provider.getTreeItem(new HostNode(record)).tooltip as { value: string }).value)
+      .toContain('GPU\nStatus: Timed out');
     provider.dispose();
   });
 

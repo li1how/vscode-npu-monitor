@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Share the per-window host limit across manual, scheduled and MCP scans. Suspend collection while SSH configuration is unavailable and preserve subscriptions for excluded hosts.
+- Show stale or incomplete card activity as unknown, distinguish missing process data from zero processes, and count successful zero-GPU scans in MCP observation coverage.
+- Fix Docker collection on hosts using zsh when multiple containers are present.
+- Prune idle history once per scan batch and retire missing cards after the configured retention period.
 - Monitor NVIDIA GPUs over SSH using `nvidia-smi`, with per-card idle history, notifications, filtering, and MCP queries alongside Ascend NPU monitoring.
 - Copy MCP connection information, a Claude Code registration command, or a Codex TOML configuration from the MCP status menu.
 

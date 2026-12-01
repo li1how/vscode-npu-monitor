@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
 import { version } from '../../package.json';
-import { HOST_STATES, type MonitorSettings } from '../types.js';
+import { DEVICE_TYPES, HOST_STATES, type MonitorSettings } from '../types.js';
 import { getHistory } from './history.js';
 import { inspectHost, overview, queryHosts, refreshHosts, SECTIONS } from './queries.js';
 import { bounded, failure, type QueryResult, SnapshotPages } from './results.js';
@@ -12,7 +12,7 @@ const pageInput = {
   limit: z.number().int().min(1).max(50).default(10).describe('Maximum rows; the response byte budget may reduce the page size.'),
   cursor: z.string().min(1).max(1024).optional().describe('Previous nextCursor; keep the other query conditions unchanged.'),
 };
-const deviceType = z.enum(['npu', 'gpu']).optional().describe('Filter to Ascend NPUs or NVIDIA GPUs. Omit to query both.');
+const deviceType = z.enum(DEVICE_TYPES).optional().describe('Filter to Ascend NPUs or NVIDIA GPUs. Omit to query both.');
 const host = z.string().min(1).max(512);
 const query = z.string().trim().min(1).max(256).optional();
 const state = z.enum(HOST_STATES);
@@ -49,8 +49,9 @@ export function createMonitorMcp(service: MonitorMcpService, settings: () => Mon
       sort: z.enum(['name', 'idleCards', 'idleDuration']).default('name').describe('Name ascending; idle counts or durations descending, then name.') }, outputSchema, annotations,
   }, input => execute(() => queryHosts(service, settings(), pages, input)));
   server.registerTool('inspect_host', {
-    description: 'Read a cached host summary or one selected detail section.',
-    inputSchema: { ...pageInput, host, deviceType, section: z.enum(SECTIONS).default('summary'),
+    description: 'Read a cached host summary or one detail section. processCoverageComplete indicates whether all requested sources or cards have cached observations and their reported process counts match the available rows.',
+    inputSchema: { ...pageInput, host, deviceType: deviceType.describe('Limit the devices or processes section to NPUs or GPUs. Omit to query both.'),
+      section: z.enum(SECTIONS).default('summary'),
       deviceId: z.string().min(1).max(128).optional().describe('Existing cached device ID for the processes section.'),
       query: query.describe('Container search for the containers section.'),
       containerId: z.string().min(1).max(128).optional().describe('Full container ID; required for the container section.') },

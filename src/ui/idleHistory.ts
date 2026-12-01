@@ -2,8 +2,10 @@ import { randomBytes } from 'node:crypto';
 
 import * as vscode from 'vscode';
 
-import { HISTORY_BUCKET_MS, type HistoryState, type HostHistoryView } from '../npu/history.js';
+import { observationMaxAgeMs } from '../accelerators/freshness.js';
+import { HISTORY_BUCKET_MS, type HistoryState, type HostHistoryView } from '../accelerators/history.js';
 import type { MonitorService } from '../monitorService.js';
+import { getSettings } from '../settings.js';
 import { formatDuration } from './formatters.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -27,9 +29,14 @@ export function renderIdleHistory(history: HostHistoryView, now = Date.now(), no
   const count = history.retentionDays * DAY_MS / HISTORY_BUCKET_MS;
   const end = Math.floor(now / HISTORY_BUCKET_MS) * HISTORY_BUCKET_MS;
   const start = end - (count - 1) * HISTORY_BUCKET_MS;
+  const gpuCounts = new Map<number, number>();
+  for (const { index } of history.cards) {
+    if (index !== undefined) gpuCounts.set(index, (gpuCounts.get(index) ?? 0) + 1);
+  }
   const cards = history.cards.map(card => ({
     ...card,
-    label: card.index === undefined ? 'NPU ' + card.id : 'GPU ' + card.index,
+    label: card.index === undefined ? 'NPU ' + card.id
+      : gpuCounts.get(card.index) === 1 ? 'GPU ' + card.index : `GPU ${card.index} (${card.id})`,
     binsByTime: new Map(card.bins),
   }));
   const days: string[] = [];
@@ -65,7 +72,7 @@ export function renderIdleHistory(history: HostHistoryView, now = Date.now(), no
 body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:16px}
 h1{font-size:1.3em}h2{font-size:1em;margin:18px 0 8px}.legend{display:flex;gap:18px;flex-wrap:wrap}
 .legend span{display:flex;align-items:center;gap:5px}.legend .cell{width:13px;height:13px}
-section{overflow-x:auto}.row{display:flex;align-items:center;margin:3px 0}.name{width:80px;flex:none}
+section{overflow-x:auto}.row{display:flex;align-items:center;margin:3px 0}.name{width:80px;flex:none;overflow-wrap:anywhere}
 .cells{display:grid;grid-template-columns:repeat(96,minmax(7px,1fr));gap:1px;min-width:720px;flex:1}
 .cell{display:inline-block;height:17px;border-radius:2px;background:var(--vscode-editorWidget-border)}
 .cell.idle{background:var(--vscode-testing-iconPassed)}.cell.busy{background:var(--vscode-charts-yellow)}
@@ -81,19 +88,32 @@ export function showIdleHistory(service: Pick<MonitorService, 'getIdleHistory' |
   );
   const nonce = randomBytes(16).toString('base64');
   let timer: NodeJS.Timeout | undefined;
+  let expiryTimer: NodeJS.Timeout | undefined;
   const refresh = (): void => {
+    clearTimeout(timer);
+    timer = undefined;
+    clearTimeout(expiryTimer);
+    if (!panel.visible) return;
     const now = Date.now();
     const npu = service.getIdleHistory(alias, now);
     const gpu = service.getIdleHistory(alias, now, true, 'gpu');
-    panel.webview.html = renderIdleHistory({ ...npu, cards: [...npu.cards, ...gpu.cards] }, now, nonce);
+    const cards = [...npu.cards, ...gpu.cards];
+    panel.webview.html = renderIdleHistory({ ...npu, cards }, now, nonce);
+    const maxAge = observationMaxAgeMs(getSettings());
+    const nextExpiry = Math.min(...cards.flatMap(card => card.state !== 'unknown' && card.observedAt !== null
+      ? [card.observedAt + maxAge + 1] : []));
+    if (Number.isFinite(nextExpiry) && nextExpiry > now) expiryTimer = setTimeout(refresh, nextExpiry - Date.now());
   };
   refresh();
   const subscription = service.onDidChange(() => {
     if (!panel.visible || timer) return;
-    timer = setTimeout(() => { timer = undefined; refresh(); }, 250);
+    timer = setTimeout(refresh, 250);
   });
+  const visibility = panel.onDidChangeViewState(refresh);
   panel.onDidDispose(() => {
-    if (timer) clearTimeout(timer);
+    clearTimeout(timer);
+    clearTimeout(expiryTimer);
+    visibility.dispose();
     subscription.dispose();
   });
 }

@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DevContainerScanResult, GpuSnapshot, MonitorSettings, ScanResult, SshHost } from '../src/types.js';
 import {
+  cancelProgress,
   informationMessages,
+  progressToken,
   resetVscodeMock,
   window,
 } from './mocks/vscode.js';
@@ -81,6 +83,8 @@ vi.mock('../src/npu/collector.js', () => ({
 }));
 
 import { MonitorService } from '../src/monitorService.js';
+import { refreshHosts } from '../src/mcp/queries.js';
+import { SnapshotPages } from '../src/mcp/results.js';
 import { HostBrowser } from '../src/ui/hostBrowser.js';
 
 function snapshot(utilizationPercent: number, processCount: number): ScanResult {
@@ -102,6 +106,17 @@ function snapshot(utilizationPercent: number, processCount: number): ScanResult 
   };
 }
 
+function idleGpu(): ScanResult<GpuSnapshot> {
+  return {
+    state: 'unknown',
+    snapshot: {
+      source: 'nvidia-smi', collectedAt: Date.now(), durationMs: 1, partial: false,
+      devices: [{ id: 'GPU-abcd', index: 0, health: 'OK', migEnabled: false,
+        utilizationPercent: 0, processCount: 0, processes: [] }],
+    },
+  };
+}
+
 function createContext(subscriptions: string[] = []): vscode.ExtensionContext {
   return {
     globalState: createMemento(),
@@ -115,6 +130,15 @@ function createService(subscriptions: string[] = [], context = createContext(sub
 }
 
 const directories: string[] = [];
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  resetVscodeMock();
+  collectorState.aliases.length = 0;
+  containersState.aliases.length = 0;
+  gpuState.aliases.length = 0;
+  gpuState.handler = async () => ({ state: 'unsupported' });
+});
 
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
@@ -130,20 +154,43 @@ function temporaryConfig(prefix: string, text: string): string {
 
 describe('monitor scan orchestration', () => {
   beforeEach(() => {
-    vi.restoreAllMocks();
-    resetVscodeMock();
-    containersState.aliases.length = 0;
     containersState.handler = async () => ({ state: 'ready', snapshot: { containers: [], collectedAt: Date.now(), durationMs: 1 } });
-    collectorState.aliases.length = 0;
     collectorState.handler = async () => snapshot(20, 1);
-    gpuState.aliases.length = 0;
-    gpuState.handler = async () => ({ state: 'unsupported' });
     const configPath = temporaryConfig('npu-monitor-service-', 'Host alpha beta gamma\n  User root\n  Port 22\n');
     settingsState.value = makeSettings({
       sshConfigPath: configPath, sshExecutablePath: '/usr/bin/ssh', maxConcurrentHosts: 2,
       pollIntervalSeconds: 3600, autoRefreshAllHosts: false, idleScope: 'allCards',
       devContainersEnabled: false,
     });
+  });
+
+  it('suspends scans while the selected SSH file is unreadable and resumes on its recovered targets', async () => {
+    const service = createService(['alpha']);
+    const settings = settingsState.value!;
+    settings.devContainersEnabled = true;
+    const configPath = settings.sshConfigPath;
+    try {
+      await service.scanAliases(['alpha']);
+      const oldSnapshot = service.getRecord('alpha')!.snapshot;
+      settings.sshConfigPath = configPath + '.missing';
+      settings.excludedHosts = ['BETA'];
+      await service.scanAll();
+      await service.scanAliases(['alpha']);
+      await expect(service.refreshAliases(['alpha'], 'containers')).rejects.toThrow('unavailable');
+      expect(service.getRecord('alpha')).toMatchObject({ state: 'missingConfig', snapshot: oldSnapshot, stale: true,
+        subscribed: true, devContainers: { stale: true } });
+      expect(service.getRecord('beta')).toBeUndefined();
+      expect([collectorState.aliases, gpuState.aliases, containersState.aliases]).toEqual([['alpha'], ['alpha'], ['alpha']]);
+
+      settings.sshConfigPath = configPath;
+      writeFileSync(configPath, 'Host alpha\n  HostName replacement.example\n');
+      const result = await refreshHosts(service, settings, new SnapshotPages(), { hosts: ['alpha'], scope: 'devices', limit: 1 });
+      expect(result.data.hosts).toMatchObject([{ host: 'alpha', npu: { success: true } }]);
+      expect(service.getRecord('alpha')).toMatchObject({ host: { hostname: 'replacement.example' }, state: 'busy', stale: false });
+      expect(collectorState.aliases).toEqual(['alpha', 'alpha']);
+    } finally {
+      service.dispose();
+    }
   });
 
   it('restores and automatically scans only subscribed hosts', async () => {
@@ -159,17 +206,6 @@ describe('monitor scan orchestration', () => {
     await (service as unknown as { runAutomaticScan: () => Promise<void> })
       .runAutomaticScan();
     expect(collectorState.aliases.sort()).toEqual(['alpha', 'beta']);
-    service.dispose();
-  });
-
-  it('starts and periodically refreshes all hosts when enabled', async () => {
-    settingsState.value!.autoRefreshAllHosts = true;
-    const service = createService();
-    await service.initialize();
-    expect(collectorState.aliases.sort()).toEqual(['alpha', 'beta', 'gamma']);
-    collectorState.aliases.length = 0;
-    await (service as unknown as { runAutomaticScan: () => Promise<void> }).runAutomaticScan();
-    expect(collectorState.aliases.sort()).toEqual(['alpha', 'beta', 'gamma']);
     service.dispose();
   });
 
@@ -245,7 +281,9 @@ describe('monitor scan orchestration', () => {
       expect(service.getRecord('alpha')!.state).toBe('idle');
       expect(service.getRecord('beta')!.state).toBe('timeout');
       expect(containersState.aliases).toEqual([]);
-      await expect(service.refreshAliases(['missing'], 'devices')).rejects.toThrow('Unknown');
+      await expect(service.refreshAliases(['alpha', 'missing'], 'devices')).rejects.toMatchObject({ code: 'UNKNOWN_HOST' });
+      await expect(service.refreshAliases(['alpha'], 'containers')).rejects.toMatchObject({ code: 'CONTAINERS_DISABLED' });
+      expect(collectorState.aliases).toEqual(['alpha', 'beta']);
     } finally { service.dispose(); }
   });
 
@@ -256,16 +294,15 @@ describe('monitor scan orchestration', () => {
       throw new Error('Test settings were not initialized.');
     }
     settingsState.value.maxConcurrentHosts = 1;
-    const token = {
-      isCancellationRequested: false,
-    } as vscode.CancellationToken;
     collectorState.handler = async () => {
-      (token as { isCancellationRequested: boolean }).isCancellationRequested = true;
+      cancelProgress();
       return snapshot(20, 1);
     };
 
-    await service.scanAliases(['alpha', 'beta', 'gamma'], token);
+    const progress = vi.fn();
+    await service.scanAliases(['alpha', 'beta', 'gamma'], progressToken, progress);
     expect(collectorState.aliases).toEqual(['alpha']);
+    expect(progress).not.toHaveBeenCalled();
     service.dispose();
   });
 
@@ -274,23 +311,19 @@ describe('monitor scan orchestration', () => {
     collectorState.handler = async () => snapshot(0, 0);
     await service.initialize();
     await service.scanAliases(['alpha']);
-    expect(informationMessages).toEqual(['alpha is idle.']);
+    expect(informationMessages).toEqual(['alpha has idle NPUs.']);
 
     collectorState.handler = async () => snapshot(30, 1);
     await service.scanAliases(['alpha']);
     collectorState.handler = async () => snapshot(0, 0);
     await service.scanAliases(['alpha']);
-    expect(informationMessages).toEqual(['alpha is idle.', 'alpha is idle.']);
+    expect(informationMessages).toEqual(['alpha has idle NPUs.', 'alpha has idle NPUs.']);
     service.dispose();
   });
 });
 
 describe('Dev Container scan orchestration', () => {
   beforeEach(() => {
-    vi.restoreAllMocks();
-    resetVscodeMock();
-    collectorState.aliases.length = 0;
-    containersState.aliases.length = 0;
     collectorState.handler = async () => snapshot(0, 0);
     containersState.handler = async () => ({ state: 'ready', snapshot: {
       containers: [{ id: 'a'.repeat(64), isDevContainer: true, name: 'dev', image: 'image', state: 'running', createdAt: 'now' }],
@@ -331,14 +364,7 @@ describe('Dev Container scan orchestration', () => {
   it('keeps GPU history and freshness independent from NPU collection and scoped refresh', async () => {
     const service = createService(['alpha']);
     collectorState.handler = async () => ({ state: 'timeout' });
-    gpuState.handler = async () => ({
-      state: 'unknown',
-      snapshot: {
-        source: 'nvidia-smi', collectedAt: Date.now(), durationMs: 1, partial: false,
-        devices: [{ id: 'GPU-abcd', index: 0, health: 'OK', migEnabled: false,
-          utilizationPercent: 0, processCount: 0, processes: [] }],
-      },
-    });
+    gpuState.handler = async () => idleGpu();
     await service.initialize();
     expect(service.getRecord('alpha')?.state).toBe('timeout');
     expect(service.getRecord('alpha')?.gpu?.state).toBe('idle');
@@ -398,16 +424,19 @@ describe('Dev Container scan orchestration', () => {
     service.dispose();
   });
 
-  it('scans NPU and containers on every host initially, then only NPU periodically', async () => {
+  it('scans all accelerators and containers initially, then only accelerators periodically', async () => {
     settingsState.value!.autoRefreshAllHosts = true;
     const service = createService(['alpha']);
     await service.initialize();
     expect(collectorState.aliases.sort()).toEqual(['alpha', 'beta', 'gamma']);
+    expect(gpuState.aliases.sort()).toEqual(['alpha', 'beta', 'gamma']);
     expect(containersState.aliases.sort()).toEqual(['alpha', 'beta', 'gamma']);
     collectorState.aliases.length = 0;
+    gpuState.aliases.length = 0;
     containersState.aliases.length = 0;
     await (service as unknown as { runAutomaticScan: () => Promise<void> }).runAutomaticScan();
     expect(collectorState.aliases.sort()).toEqual(['alpha', 'beta', 'gamma']);
+    expect(gpuState.aliases.sort()).toEqual(['alpha', 'beta', 'gamma']);
     expect(containersState.aliases).toEqual([]);
     service.dispose();
   });
@@ -450,28 +479,27 @@ describe('Dev Container scan orchestration', () => {
 
   it('does not launch Docker after cancellation and restores previous data if cancelled during Docker', async () => {
     const service = createService();
-    const token = { isCancellationRequested: false } as vscode.CancellationToken;
     collectorState.handler = async () => {
-      (token as { isCancellationRequested: boolean }).isCancellationRequested = true;
+      cancelProgress();
       return snapshot(0, 0);
     };
-    await service.scanAliases(['alpha'], token);
+    await service.scanAliases(['alpha'], progressToken);
     expect(containersState.aliases).toEqual([]);
     collectorState.handler = async () => snapshot(0, 0);
     await service.scanAliases(['alpha']);
     const previous = service.getRecord('alpha')?.devContainers;
-    (token as { isCancellationRequested: boolean }).isCancellationRequested = false;
+    progressToken.isCancellationRequested = false;
     containersState.handler = async () => {
-      (token as { isCancellationRequested: boolean }).isCancellationRequested = true;
+      cancelProgress();
       return { state: 'error' };
     };
-    await service.scanAliases(['alpha'], token);
+    await service.scanAliases(['alpha'], progressToken);
     expect(service.getRecord('alpha')?.devContainers).toBe(previous);
     expect(service.getRecord('alpha')?.refreshing).toBe(false);
     service.dispose();
   });
 
-  it('merges overlapping requests and preserves the record through configuration reloads', async () => {
+  it('shares a collection failure across overlapping requests and preserves the record through configuration reloads', async () => {
     const service = createService();
     let finish!: () => void;
     let entered!: () => void;
@@ -480,7 +508,7 @@ describe('Dev Container scan orchestration', () => {
     containersState.handler = async () => {
       entered();
       await blocked;
-      return { state: 'ready', snapshot: { containers: [], collectedAt: Date.now(), durationMs: 1 } };
+      return { state: 'permissionDenied', error: 'Docker socket access denied' };
     };
     const first = service.scanAliases(['alpha']);
     await started;
@@ -492,9 +520,55 @@ describe('Dev Container scan orchestration', () => {
     expect(collectorState.aliases).toEqual(['alpha']);
     expect(containersState.aliases).toEqual(['alpha']);
     expect(service.getRecord('alpha')).toBe(record);
-    expect(record?.devContainers?.state).toBe('ready');
+    expect(record?.devContainers?.state).toBe('permissionDenied');
     service.dispose();
   });
+
+  it.each([
+    { scope: 'devices', npuCalls: 2, containerCalls: 0 },
+    { scope: 'all', npuCalls: 2, containerCalls: 1 },
+    { scope: 'containers', npuCalls: 1, containerCalls: 2 },
+  ] as const)('completes an overlapping $scope refresh when the original manual scan is cancelled',
+    async ({ scope, npuCalls, containerCalls }) => {
+      const service = createService();
+      const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) };
+      let finish!: () => void;
+      const blocked = new Promise<void>(resolve => { finish = resolve; });
+      try {
+        await service.scanAliases(['alpha']);
+        const cached = service.getRecord('alpha')!;
+        const previousNpu = cached.snapshot;
+        const previousContainers = cached.devContainers!.snapshot;
+        collectorState.aliases.length = 0;
+        containersState.aliases.length = 0;
+        collectorState.handler = async () => {
+          if (scope !== 'containers' && collectorState.aliases.length === 1) await blocked;
+          return snapshot(50, 1);
+        };
+        containersState.handler = async () => {
+          if (scope === 'containers' && containersState.aliases.length === 1) await blocked;
+          return { state: 'ready', snapshot: { containers: [], collectedAt: Date.now(), durationMs: 1 } };
+        };
+        const manual = service.scanAliases(['alpha'], token);
+        await new Promise(resolve => setImmediate(resolve));
+        const refresh = service.refreshAliases(['alpha'], scope);
+        const concurrent = service.refreshAliases(['alpha'], scope);
+        await new Promise(resolve => setImmediate(resolve));
+        token.isCancellationRequested = true;
+        finish();
+        await Promise.all([manual, refresh, concurrent]);
+        expect(collectorState.aliases).toHaveLength(npuCalls);
+        expect(containersState.aliases).toHaveLength(containerCalls);
+        if (scope !== 'containers') {
+          expect(cached.state).toBe('busy');
+          expect(cached.snapshot).not.toBe(previousNpu);
+        }
+        if (scope !== 'devices') expect(cached.devContainers?.snapshot).not.toBe(previousContainers);
+      } finally {
+        finish();
+        service.dispose();
+      }
+    });
 
   it('scans containers on the new host when an alias is repointed during a refresh', async () => {
     const service = createService();
@@ -525,23 +599,137 @@ describe('Dev Container scan orchestration', () => {
     service.dispose();
   });
 
-  it('does not scan Docker when disabled and caps active hosts', async () => {
-    const service = createService();
-    settingsState.value!.devContainersEnabled = false;
-    await service.scanAll();
-    expect(containersState.aliases).toEqual([]);
-    settingsState.value!.devContainersEnabled = true;
-    let active = 0;
-    let maximum = 0;
-    containersState.handler = async () => {
-      active += 1;
-      maximum = Math.max(maximum, active);
-      await new Promise(resolve => setTimeout(resolve, 5));
-      active -= 1;
-      return { state: 'ready', snapshot: { containers: [], collectedAt: Date.now(), durationMs: 1 } };
+  it('hides excluded aliases throughout scans and restores their subscriptions when included again', async () => {
+    const service = createService(['alpha']);
+    try {
+      await service.reloadConfig();
+      settingsState.value!.excludedHosts = ['ALPHA'];
+      await service.scanAll();
+      expect(service.getRecord('alpha')).toBeUndefined();
+      for (const targets of [collectorState, gpuState, containersState]) {
+        expect(targets.aliases.sort()).toEqual(['beta', 'gamma']);
+      }
+      await expect(service.refreshAliases(['alpha'], 'containers')).rejects.toThrow('Unknown');
+      settingsState.value!.excludedHosts = [];
+      await service.reloadConfig();
+      expect(service.getRecord('alpha')?.subscribed).toBe(true);
+    } finally { service.dispose(); }
+  });
+
+  it('keeps all caches stale across host removal and restoration until a new scan succeeds', async () => {
+    const service = createService(['alpha']);
+    const config = settingsState.value!.sshConfigPath;
+    gpuState.handler = async () => idleGpu();
+    let finish!: () => void;
+    const blocked = new Promise<void>(resolve => { finish = resolve; });
+    try {
+      await service.scanAliases(['alpha']);
+      const old = service.getRecord('alpha')!;
+      containersState.handler = async () => {
+        await blocked;
+        return { state: 'ready', snapshot: { containers: [], collectedAt: Date.now(), durationMs: 1 } };
+      };
+      const pending = service.refreshAliases(['alpha'], 'containers');
+      await new Promise(resolve => setImmediate(resolve));
+      writeFileSync(config, 'Host beta\n  User root\n');
+      await service.reloadConfig();
+      const missing = service.getRecord('alpha')!;
+      expect(missing).toMatchObject({ state: 'missingConfig', stale: true, idleStreak: 0,
+        gpu: { state: 'missingConfig', stale: true }, devContainers: { stale: true, refreshing: false } });
+      for (const type of ['npu', 'gpu'] as const) {
+        expect(service.getIdleHistory('alpha', undefined, false, type).cards[0])
+          .toMatchObject({ state: 'unknown', idleSince: null });
+      }
+      writeFileSync(config, 'Host alpha beta\n  User root\n');
+      await service.reloadConfig();
+      finish();
+      await pending;
+      const restored = service.getRecord('alpha')!;
+      expect(restored).toMatchObject({ subscribed: true, state: 'unknown', stale: true,
+        gpu: { state: 'unknown', stale: true }, devContainers: { state: 'unknown', stale: true } });
+      expect(restored.snapshot).toBe(old.snapshot);
+      expect(restored.gpu?.snapshot).toBe(old.gpu?.snapshot);
+      expect(restored.devContainers?.snapshot).toBe(old.devContainers?.snapshot);
+      await service.scanAliases(['alpha']);
+      expect(restored).toMatchObject({ stale: false, gpu: { stale: false }, devContainers: { stale: false } });
+    } finally {
+      finish();
+      service.dispose();
+    }
+  });
+
+  it('shares the host limit across automatic, manual and MCP scans while reusing the active host', async () => {
+    settingsState.value!.maxConcurrentHosts = 1;
+    const service = createService(['alpha']);
+    let finish!: () => void;
+    const blocked = new Promise<void>(resolve => { finish = resolve; });
+    collectorState.handler = async () => {
+      await blocked;
+      return snapshot(20, 1);
     };
-    await service.scanAll();
-    expect(maximum).toBe(2);
-    service.dispose();
+    const automatic = (service as unknown as { runAutomaticScan: () => Promise<void> }).runAutomaticScan();
+    const manual = service.scanAliases(['beta']);
+    const mcp = service.refreshAliases(['gamma'], 'containers');
+    const sameHost = service.refreshAliases(['alpha'], 'containers');
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(collectorState.aliases).toEqual(['alpha']);
+      expect(containersState.aliases).toEqual(['alpha']);
+      settingsState.value!.maxConcurrentHosts = 2;
+      await service.reloadConfig();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(collectorState.aliases).toEqual(['alpha', 'beta']);
+      expect(containersState.aliases).toEqual(['alpha']);
+    } finally {
+      finish();
+      await Promise.all([automatic, manual, mcp, sameHost]);
+      service.dispose();
+    }
+    expect(collectorState.aliases).toEqual(['alpha', 'beta']);
+    expect(containersState.aliases.sort()).toEqual(['alpha', 'beta', 'gamma']);
+  });
+
+  it('cancels waiting requests before admission while allowing other requests for the same host to continue', async () => {
+    settingsState.value!.maxConcurrentHosts = 1;
+    const service = createService();
+    let finish!: () => void;
+    const blocked = new Promise<void>(resolve => { finish = resolve; });
+    collectorState.handler = async host => {
+      if (host.alias === 'alpha') await blocked;
+      return snapshot(20, 1);
+    };
+    const active = service.refreshAliases(['alpha'], 'devices');
+    let cancelled = false;
+    const manual = service.scanAliases(['beta', 'gamma'], progressToken).then(() => { cancelled = true; });
+    const shared = service.refreshAliases(['beta'], 'devices');
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      cancelProgress();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(cancelled).toBe(true);
+      expect(collectorState.aliases).toEqual(['alpha']);
+    } finally {
+      finish();
+      await Promise.all([active, manual, shared]);
+      service.dispose();
+    }
+    expect(collectorState.aliases).toEqual(['alpha', 'beta']);
+    expect(containersState.aliases).toEqual([]);
+  });
+
+  it('stops startup work and polling when disposed during collection', async () => {
+    settingsState.value!.autoRefreshAllHosts = true;
+    settingsState.value!.maxConcurrentHosts = 1;
+    const service = createService(['alpha']);
+    const interval = vi.spyOn(globalThis, 'setInterval');
+    collectorState.handler = async () => {
+      service.dispose();
+      return snapshot(0, 0);
+    };
+    await service.initialize();
+    expect(collectorState.aliases).toEqual(['alpha']);
+    expect(containersState.aliases).toEqual([]);
+    expect(informationMessages).toEqual([]);
+    expect(interval).not.toHaveBeenCalled();
   });
 });

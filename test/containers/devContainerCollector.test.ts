@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -129,14 +129,19 @@ describe('Dev Container collection', () => {
       };
       writeFileSync(path.join(dir, workspaceFile), 'workspace contents must not be returned');
       writeFileSync(path.join(dir, 'docker'), `#!/bin/sh\nif [ "$1" = ps ]; then\n printf '%s\\n' '${id}' '${'b'.repeat(64)}'\nelif [ "\${5#'{{if'}" != "$5" ]; then\n printf '%s\\n' '${dir}'\nelse\n cat <<'DATA'\n${JSON.stringify(shellMetadata)}\nError: No such container: ${'b'.repeat(64)}\nDATA\n exit 1\nfi\n`, { mode: 0o755 });
-      const output = execFileSync('/bin/sh', ['-c', buildDevContainerScanCommand(workspaceFile)], {
-        cwd: dir, env: { ...process.env, PATH: dir + ':' + process.env.PATH }, encoding: 'utf8',
-      });
-      expect(parseDevContainerOutput(output, workspaceFile).snapshot?.containers).toMatchObject([{
-        containerWorkspaceFile: '/workspaces/project/' + workspaceFile,
-      }]);
-      expect(output).not.toContain('workspace contents must not be returned');
-      expect(existsSync(path.join(dir, 'PWNED'))).toBe(false);
+      const command = buildDevContainerScanCommand(workspaceFile);
+      const shells = [{ executable: '/bin/sh', args: ['-c', 'IFS=\n' + command] }];
+      if (spawnSync('zsh', ['--version']).status === 0) shells.push({ executable: 'zsh', args: ['-f', '-c', command] });
+      for (const { executable, args } of shells) {
+        const output = execFileSync(executable, args, {
+          cwd: dir, env: { ...process.env, PATH: dir + ':' + process.env.PATH }, encoding: 'utf8',
+        });
+        expect(parseDevContainerOutput(output, workspaceFile).snapshot?.containers, executable).toMatchObject([{
+          containerWorkspaceFile: '/workspaces/project/' + workspaceFile,
+        }]);
+        expect(output).not.toContain('workspace contents must not be returned');
+        expect(existsSync(path.join(dir, 'PWNED'))).toBe(false);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -1,12 +1,12 @@
 import * as vscode from 'vscode';
 
 import { HOST_PREFERENCES_KEY, hostPreferenceKey, readHostPreference, type HostPreference } from '../hostPreferences.js';
-import { currentAcceleratorState } from '../npu/current.js';
-import { isNpuObservationCurrent, npuMaxAgeMs } from '../npu/freshness.js';
+import { acceleratorObservation, currentAcceleratorState } from '../accelerators/current.js';
+import { isObservationCurrent, observationMaxAgeMs } from '../accelerators/freshness.js';
 import type { MonitorService } from '../monitorService.js';
-import type { HostHistoryView } from '../npu/history.js';
+import type { HostHistoryView } from '../accelerators/history.js';
 import { getSettings } from '../settings.js';
-import type { DeviceType, HostRecord } from '../types.js';
+import type { DeviceType, HostRecord, HostState } from '../types.js';
 import { formatDuration, hostStateText } from './formatters.js';
 
 export type HostFilter = 'all' | 'favorites' | 'subscribed' | 'idle' | 'idleGpu' | 'errors' | 'stale';
@@ -33,11 +33,12 @@ export interface AcceleratorSummary {
 }
 
 export function summarizeAccelerator(record: HostRecord, history: HostHistoryView, now: number, type: DeviceType): AcceleratorSummary {
-  const accelerator = type === 'gpu' ? record.gpu : record;
+  const accelerator = acceleratorObservation(record, type);
   const snapshot = accelerator?.snapshot;
   const { outdated, idleCount, longestIdleMs } = currentAcceleratorState(accelerator, history, getSettings(), now);
   const description: string[] = [];
   if (accelerator && (accelerator.refreshing || outdated || (accelerator.state !== 'idle' && accelerator.state !== 'busy'))) {
+    if (!snapshot?.devices.length && showNpu(record) && showGpu(record)) description.push(type.toUpperCase());
     description.push(hostStateText(accelerator.refreshing ? 'refreshing' : accelerator.state));
   }
   if (outdated) description.push(vscode.l10n.t('Stale'));
@@ -53,12 +54,18 @@ export function summarizeAccelerator(record: HostRecord, history: HostHistoryVie
 
 export function showGpu(record: HostRecord): boolean {
   const gpu = record.gpu;
-  return Boolean(gpu?.snapshot?.devices.length || gpu?.state === 'error' ||
-    gpu?.error && gpu.state !== record.state);
+  if (!gpu) return false;
+  return Boolean(gpu.snapshot?.devices.length || gpu.state === 'error' ||
+    (gpu.refreshing && gpu.state === 'unknown' && record.state === 'unsupported') ||
+    (gpu.error && (gpu.state !== record.state || gpu.error !== record.error)));
 }
 
 export function showNpu(record: HostRecord): boolean {
   return Boolean(record.snapshot || record.state !== 'unsupported' || !showGpu(record));
+}
+
+export function isDeviceError(state: HostState): boolean {
+  return state !== 'unknown' && state !== 'refreshing' && state !== 'idle' && state !== 'busy';
 }
 
 export class HostBrowser implements vscode.Disposable {
@@ -135,13 +142,12 @@ export class HostBrowser implements vscode.Disposable {
         case 'idle':
         case 'idleGpu': return (summary(record).idleCount ?? 0) > 0;
         case 'errors': {
-          const normal = ['unknown', 'refreshing', 'idle', 'busy'];
-          return showNpu(record) && !normal.includes(record.state) ||
-            Boolean(record.gpu && !normal.includes(record.gpu.state) &&
+          return showNpu(record) && isDeviceError(record.state) ||
+            Boolean(record.gpu && isDeviceError(record.gpu.state) &&
               (record.gpu.state !== 'unsupported' || record.gpu.stale));
         }
         case 'stale': return [record, record.gpu].some(observation => observation?.snapshot &&
-          (observation.stale || !isNpuObservationCurrent(observation.snapshot.collectedAt, settings, now)));
+          (observation.stale || !isObservationCurrent(observation.snapshot.collectedAt, settings, now)));
       }
     }).sort((left, right) => {
       if (filter === 'idle' || filter === 'idleGpu') {
@@ -174,7 +180,7 @@ export class HostBrowser implements vscode.Disposable {
   private scheduleExpiry(): void {
     clearTimeout(this.expiryTimer);
     const now = Date.now();
-    const maxAgeMs = npuMaxAgeMs(getSettings());
+    const maxAgeMs = observationMaxAgeMs(getSettings());
     const boundaries = this.service.getRecords().flatMap(record => [record, record.gpu]).flatMap(record => {
       if (!record) return [];
       const snapshot = record.snapshot;

@@ -31,11 +31,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ...registerHostCommands(service, treeView, output),
     service.onDidChange(updateBadge),
     vscode.workspace.onDidChangeConfiguration(async event => {
-      if (event.affectsConfiguration('npuMonitor.mcp')) await mcp.configure();
-      if (event.affectsConfiguration('npuMonitor') || event.affectsConfiguration('remote.SSH.configFile')) {
+      const affects = (...keys: string[]) => keys.some(key => event.affectsConfiguration('npuMonitor.' + key));
+      if (affects('autoRefreshAllHosts', 'pollIntervalSeconds')) service.restartTimer();
+      if (event.affectsConfiguration('remote.SSH.configFile') || affects(
+        'sshConfigPath', 'sshExecutablePath', 'knownHostsPath', 'excludedHosts', 'maxConcurrentHosts', 'connectTimeoutSeconds',
+        'exporterProbeTimeoutSeconds', 'npuSmiTimeoutSeconds', 'devContainers', 'containers.workspaceFile',
+      )) {
         await service.reloadConfig(false);
-        service.restartTimer();
+      } else if (affects('containers', 'pollIntervalSeconds', 'idleHistoryRetentionDays',
+        'idleRequireNoProcesses', 'idleUtilizationThresholdPercent')) {
+        service.notifySettingsChanged();
       }
+      if (affects('mcp')) await mcp.configure();
     }),
   );
   const initialScan = service.initialize();

@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 
 import { HOST_PREFERENCES_KEY, hostPreferenceKey, readHostPreference } from '../../src/hostPreferences.js';
 import type { MonitorService as ProductionService } from '../../src/monitorService.js';
-import type { HostHistoryView, HistoryState } from '../../src/npu/history.js';
+import type { HostHistoryView, HistoryState } from '../../src/accelerators/history.js';
 import type { DeviceType, HostRecord } from '../../src/types.js';
 
 export const CAPTURE_TIME = Date.UTC(2026, 10, 9, 2, 30);
@@ -129,6 +129,7 @@ export class MonitorService implements Pick<ProductionService, keyof ProductionS
   }
 
   public reloadConfig(): Promise<void> { return Promise.resolve(); }
+  public notifySettingsChanged(): void { this.emitter.fire(); }
   public restartTimer(): void { /* Screenshot data does not poll. */ }
   public dispose(): void { this.emitter.dispose(); }
 
@@ -137,7 +138,6 @@ export class MonitorService implements Pick<ProductionService, keyof ProductionS
   }
   public scanAll: ProductionService['scanAll'] = () => this.rejectCollection();
   public scanAliases: ProductionService['scanAliases'] = () => this.rejectCollection();
-  public scanContainerAliases: ProductionService['scanContainerAliases'] = () => this.rejectCollection();
   public refreshAliases: ProductionService['refreshAliases'] = () => this.rejectCollection();
   public subscribe: ProductionService['subscribe'] = () => this.rejectCollection();
   public unsubscribe: ProductionService['unsubscribe'] = () => this.rejectCollection();

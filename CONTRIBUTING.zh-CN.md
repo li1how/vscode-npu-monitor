@@ -9,13 +9,10 @@
 
 ```bash
 npm ci
-npm run check
-npm run compile
 code .
 ```
 
-按 `F5` 启动 Extension Development Host。修改后运行 `npm run compile`，
-或开发时使用 `npm run watch` 自动重新构建。
+按 `F5` 编译并启动 Extension Development Host。开发时可用 `npm run watch` 随修改自动构建。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -40,14 +37,17 @@ src/
   settings.ts        # 配置读取
   types.ts           # 共享领域类型
   hostPreferences.ts # 本地收藏和备注存储
-  monitorService.ts  # 订阅、扫描调度和缓存
+  monitorService.ts  # 订阅、资源采集和缓存
+  hostScanQueue.ts   # 同一窗口内重叠扫描的并发控制
   mcp/               # HTTP 服务、缓存查询、指定范围刷新和分页
   ssh/               # SSH 配置与进程执行
-  npu/               # 采集、解析、空闲判断、有效期与历史
+  accelerators/      # 两类设备共用的观测有效期、逐卡状态与空闲历史
+  npu/               # Ascend 采集、解析与空闲判断
+  gpu/               # NVIDIA 采集、XML 解析与空闲判断
   containers/        # 只读采集、元数据和缓存筛选
   ui/                # 命令、选择、格式化、树和历史视图
 test/
-  mcp/ ssh/ npu/ containers/ ui/ # 按职责组织的测试
+  accelerators/ mcp/ ssh/ npu/ gpu/ containers/ ui/ # 按职责组织的测试
   extension.test.ts # 激活与命令接线
   manifest.test.ts  # 菜单位置与本地化契约
   monitorService.test.ts # 扫描调度
@@ -64,7 +64,7 @@ media/               # 图标和演示资源
 
 - 支持 Windows 原生 OpenSSH 和 WSL `/usr/bin/ssh`，测试覆盖跨平台差异。
 - 内部重构保持命令 ID、配置和 MCP 返回契约。行为变化同步更新相关测试和中英文使用说明。
-- NPU 与容器分别处理失败、采集时间和过期数据。查找、筛选、复制只读本地缓存。
+- Ascend、NVIDIA 与容器分别处理失败、采集时间和过期数据。查找、筛选、复制只读本地缓存。
   MCP 仅在显式刷新时采集，复用调度且不改变订阅。
 - 容器连接编码集中在 `src/ui/containerActions.ts`；Remote - SSH 或 Dev Containers
   升级后复核兼容性。
@@ -83,34 +83,18 @@ media/               # 图标和演示资源
 
 ## 刷新 README 图片
 
-界面更新后，重新生成中英文 README 共用的三份图片：
+更改文档中展示的界面流程后，运行 `npm run docs:capture`。命令用模拟数据构建当前扩展，
+在隔离的配置和工作区启动 VS Code 1.100.3，更新 `media/` 中的三份图片。
+覆盖节点展开、筛选、查找、容器操作和空闲历史。提交前检查图片效果。
 
-```bash
-npm ci
-npm run docs:capture
-```
+首次运行会将 VS Code 缓存到 `release/readme-capture/`。Linux 可使用 WSLg，或运行
+`xvfb-run -a npm run docs:capture`。`libasound`、`libxkbfile` 缺失时可下载到缓存目录，
+其他运行库需在本地提供。尚未验证 Windows 原生和 macOS 截图。
 
-命令从当前源码构建扩展，启动隔离的 VS Code 窗口，更新
-`media/host-search-and-filter.gif`、`media/monitoring.png` 和
-`media/idle-history.png`。展示内容包括展开节点、筛选空闲卡、查找并定位节点、
-容器操作入口和逐卡历史。提交前检查图片效果；只有全部场景成功后才覆盖现有图片。
-
-首次运行会下载 VS Code 1.100.3 到 Git 忽略的 `release/readme-capture/`，之后复用缓存。
-每次使用新的配置、工作区和扩展目录，固定英文界面、主题、布局及模拟数据的时间。
-不会读取 SSH 配置、采集远端数据、修改已有订阅或启用 MCP。演示代码仅参与截图构建，
-不进入生产构建或 VSIX。
-
-运行需要图形桌面，WSLg 可直接执行；无桌面的 Linux 主机安装 Xvfb 后，使用
-`xvfb-run -a npm run docs:capture`。精简 Debian/Ubuntu 环境缺少 `libasound` 或
-`libxkbfile` 时，脚本会下载并解压到自身缓存，不安装系统软件包。
-其他缺失的 VS Code 运行依赖需另行安装。本流程已在 Linux/WSLg 验证，
-尚未验证 Windows 原生和 macOS 截图。
-
-执行 `npm run docs:capture -- --help` 查看已有原生 VS Code 可执行文件参数
-`--vscode-path` 和其他输出目录参数 `--output-dir`。
-修改示例数据时编辑 `scripts/readme/fixtures.ts`，修改演示流程时编辑
-`scripts/readme/scenes.mjs`；演示采集服务的公开接口会与生产服务一起进行类型检查。
-失败时保留日志及可用的失败截图，目录由命令输出；成功时清理临时配置。
+在 `scripts/readme/fixtures.ts` 修改演示数据，在 `scripts/readme/scenes.mjs` 修改操作流程。
+模拟后端实现生产服务接口，使用固定时钟，截图无需真实 SSH 配置和订阅。
+`--vscode-path` 可指定已有可执行文件，`--output-dir` 可将预览输出到其他目录，参数见
+`npm run docs:capture -- --help`。失败时保留原图，并输出诊断目录。
 
 ## 发布
 

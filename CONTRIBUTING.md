@@ -9,13 +9,11 @@ with VS Code 1.100 / Node.js 20; the bundle targets Node.js 20.
 
 ```bash
 npm ci
-npm run check
-npm run compile
 code .
 ```
 
-Press `F5` to start an Extension Development Host. Run `npm run compile` after
-changes, or use `npm run watch` while developing.
+Press `F5` to compile and launch an Extension Development Host. Use
+`npm run watch` to rebuild as you edit.
 
 | Command | Purpose |
 | --- | --- |
@@ -40,14 +38,17 @@ src/
   settings.ts        # Settings
   types.ts           # Shared domain types
   hostPreferences.ts # Local favorite and note storage
-  monitorService.ts  # Subscriptions, scan scheduling and cached state
+  monitorService.ts  # Subscriptions, resource scans and cached state
+  hostScanQueue.ts   # Per-window concurrency across overlapping scans
   mcp/               # HTTP service, cached queries, scoped refresh and pagination
   ssh/               # SSH configuration and process execution
-  npu/               # Collection, parsing, idle detection, freshness and history
+  accelerators/      # Shared observation freshness, per-card state and idle history
+  npu/               # Ascend collection, parsing and idle detection
+  gpu/               # NVIDIA collection, XML parsing and idle detection
   containers/        # Read-only collection, metadata and cached filtering
   ui/                # Commands, selection, formatting, tree and history view
 test/
-  mcp/ ssh/ npu/ containers/ ui/ # Tests grouped by responsibility
+  accelerators/ mcp/ ssh/ npu/ gpu/ containers/ ui/ # Tests grouped by responsibility
   extension.test.ts # Activation and command wiring
   manifest.test.ts  # Menu placement and localization contracts
   monitorService.test.ts # Scan orchestration
@@ -65,7 +66,7 @@ media/               # Icons and demo assets
 - Support native Windows OpenSSH and WSL `/usr/bin/ssh`; test platform differences.
 - Keep command IDs, settings and MCP response contracts stable during internal
   refactors. Update relevant tests and both user guides when behavior changes.
-- Keep NPU and container failures, collection times and stale data independent.
+- Track Ascend, NVIDIA and container failures, timestamps and stale data independently.
   Search, filtering and copying read local caches. Only explicit MCP refresh starts
   collection; it reuses scheduling without changing subscriptions.
 - Keep container connection encoding in `src/ui/containerActions.ts`. Recheck it
@@ -89,40 +90,23 @@ never log them or modify real MCP client settings during validation.
 
 ## Refresh README images
 
-After changing the UI, regenerate the three assets used by both READMEs:
+Run `npm run docs:capture` after changing a documented UI flow. It builds the
+current extension with synthetic data, launches VS Code 1.100.3 in an isolated
+profile and workspace, and regenerates the three images in `media/`. It exercises
+host expansion, filtering, search, container actions and the history view.
+Review the images before committing.
 
-```bash
-npm ci
-npm run docs:capture
-```
+The first run caches VS Code under `release/readme-capture/`. On Linux use WSLg
+or `xvfb-run -a npm run docs:capture`. Missing `libasound` and `libxkbfile`
+can be downloaded into the cache. Other missing runtime libraries need to be
+provided locally. Native Windows and macOS capture are unverified.
 
-The command builds the current extension source, opens an isolated VS Code window,
-and updates `media/host-search-and-filter.gif`, `media/monitoring.png` and
-`media/idle-history.png`. It captures host expansion, idle filtering, search and
-reveal, container actions, and the per-card history view. Review the images before
-committing them. Only a complete, successful capture replaces the existing assets.
-
-The first run downloads VS Code 1.100.3 into the ignored `release/readme-capture/`
-cache; subsequent runs reuse it. Each run uses a fresh profile, workspace and
-extension directory, a fixed English theme/layout, and synthetic data with a fixed
-clock. It does not read SSH configuration, collect remote data, change existing
-subscriptions or enable MCP. Demonstration code is used only by the capture build
-and is excluded from the production bundle and VSIX.
-
-A graphical desktop is required. WSLg works directly; on a headless Linux host use
-`xvfb-run -a npm run docs:capture` after installing Xvfb. Minimal Debian/Ubuntu
-systems may need `libasound` or `libxkbfile`; the script downloads and extracts those
-libraries into its cache without installing system packages. Other missing VS Code
-runtime dependencies must be installed separately. The workflow has been verified
-on Linux/WSLg; native Windows and macOS capture have not been verified.
-
-Run `npm run docs:capture -- --help` for an existing native VS Code executable
-override (`--vscode-path`) or an alternate output directory (`--output-dir`).
-Update `scripts/readme/fixtures.ts` when changing sample data and
-`scripts/readme/scenes.mjs` when changing the demonstrated flow. The service's
-public interface is type-checked against production. Failed runs retain logs and a
-failure screenshot, when available, under the cache path printed by the command;
-successful runs remove their temporary profile.
+Edit `scripts/readme/fixtures.ts` for sample data and `scripts/readme/scenes.mjs`
+for interactions. The capture backend implements the production service interface
+and uses a fixed clock. Capture uses no real SSH configuration or subscriptions.
+Use `--vscode-path` for an existing executable or `--output-dir` for preview
+images (`npm run docs:capture -- --help`). A failure preserves the previous images
+and prints the directory containing diagnostics.
 
 ## Release
 

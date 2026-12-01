@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 
-import { IdleHistoryStore } from '../../src/npu/history.js';
+import { IdleHistoryStore } from '../../src/accelerators/history.js';
 import { getSettings } from '../../src/settings.js';
 import type { DeviceType, HostRecord } from '../../src/types.js';
 import type { MonitorMcpService } from '../../src/mcp/types.js';
