@@ -513,7 +513,7 @@
     "@types/node": "^20.19.43",
     "@types/vscode": "1.100.0",
     "@vscode/test-electron": "2.5.2",
-    "@vscode/vsce": "^3.9.2",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.14.0",
     "playwright": "1.65.0",
