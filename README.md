@@ -198,7 +198,7 @@ Search for `NPU Monitor` in VS Code settings:
 | `knownHostsPath` | SSH config directory and extension user's `~/.ssh` | Read existing `known_hosts` files together; explicit paths take precedence |
 | `sshExecutablePath` | Auto-detected | Windows OpenSSH or `/usr/bin/ssh` |
 | `connectTimeoutSeconds` | `8` | SSH connection timeout |
-| `exporterProbeTimeoutSeconds` | `2` | Total Exporter probe timeout |
+| `exporterProbeTimeoutSeconds` | `2` | Total time to probe NPU-Exporter candidates in order |
 | `npuSmiTimeoutSeconds` | `10` | `npu-smi info` timeout |
 | `maxConcurrentHosts` | `8` | Maximum hosts scanned concurrently per VS Code window |
 | `excludedHosts` | `[]` | Host aliases that are hidden and never scanned |

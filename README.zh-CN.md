@@ -163,7 +163,7 @@ GPU 进程数未知时返回 `null`。
 | `knownHostsPath` | SSH config 同目录及插件用户 `~/.ssh` | 联合读取现存 `known_hosts`；显式配置优先 |
 | `sshExecutablePath` | 自动检测 | Windows OpenSSH 或 `/usr/bin/ssh` |
 | `connectTimeoutSeconds` | `8` | SSH 连接超时 |
-| `exporterProbeTimeoutSeconds` | `2` | Exporter 总探测时间 |
+| `exporterProbeTimeoutSeconds` | `2` | 按顺序探测各 NPU-Exporter 候选地址的总时限 |
 | `npuSmiTimeoutSeconds` | `10` | `npu-smi info` 超时 |
 | `maxConcurrentHosts` | `8` | 每个 VS Code 窗口同时扫描的最大机器数 |
 | `excludedHosts` | `[]` | 不显示、不扫描的 Host 别名 |
