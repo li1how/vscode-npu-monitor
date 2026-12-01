@@ -2,7 +2,7 @@ import { vi } from 'vitest';
 
 import { IdleHistoryStore } from '../../src/npu/history.js';
 import { getSettings } from '../../src/settings.js';
-import type { HostRecord } from '../../src/types.js';
+import type { DeviceType, HostRecord } from '../../src/types.js';
 import type { MonitorMcpService } from '../../src/mcp/types.js';
 import { createMemento, makeDevice, makeHost, makeRecord } from '../helpers/fixtures.js';
 
@@ -26,14 +26,17 @@ export function record(alias = 'node-1', now = Date.now()): HostRecord {
 
 export function fixture(records = [record()]) {
   const history = new IdleHistoryStore(createMemento());
+  const gpuHistory = new IdleHistoryStore(createMemento());
   for (const item of records) history.observe(item.host, item.snapshot, getSettings());
+  for (const item of records) gpuHistory.observe(item.host, item.gpu?.snapshot, getSettings());
   const preference = new Map<string, { favorite: boolean; note: string }>();
   const service = {
     getRecords: () => records,
     getRecord: (alias: string) => records.find(item => item.host.alias === alias),
     getHostPreference: (alias: string) => preference.get(alias) ?? { favorite: false, note: '' },
-    getIdleHistory: vi.fn((alias: string, now = Date.now(), includeBins = true) =>
-      history.getHistory(alias, getSettings(), now, records.find(item => item.host.alias === alias)?.host, includeBins)),
+    getIdleHistory: vi.fn((alias: string, now = Date.now(), includeBins = true, type: DeviceType = 'npu') =>
+      (type === 'gpu' ? gpuHistory : history)
+        .getHistory(alias, getSettings(), now, records.find(item => item.host.alias === alias)?.host, includeBins)),
     refreshAliases: vi.fn<MonitorMcpService['refreshAliases']>(async () => {}),
   } satisfies MonitorMcpService;
   return { records, history, preference, service };

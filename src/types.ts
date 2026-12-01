@@ -1,4 +1,7 @@
 export type DataSource = 'exporter' | 'npu-smi';
+export const DEVICE_TYPES = ['npu', 'gpu'] as const;
+export type DeviceType = typeof DEVICE_TYPES[number];
+export type RefreshScope = 'devices' | 'containers' | 'all';
 
 export const HOST_STATES = [
   'unknown', 'refreshing', 'idle', 'busy', 'partial', 'unhealthy', 'unreachable',
@@ -25,13 +28,11 @@ export interface NpuProcess {
   memoryMb?: number;
 }
 
-export interface NpuDevice {
+export interface AcceleratorDevice {
   id: string;
   model?: string;
   health: 'OK' | 'ERROR' | 'UNKNOWN';
   utilizationPercent?: number;
-  hbmUsedMb?: number;
-  hbmTotalMb?: number;
   temperatureC?: number;
   powerW?: number;
   busId?: string;
@@ -39,25 +40,43 @@ export interface NpuDevice {
   processes: NpuProcess[];
 }
 
-export interface HostSnapshot {
-  source: DataSource;
+export interface NpuDevice extends AcceleratorDevice {
+  hbmUsedMb?: number;
+  hbmTotalMb?: number;
+}
+
+export interface GpuDevice extends AcceleratorDevice {
+  index: number;
+  memoryUsedMiB?: number;
+  memoryTotalMiB?: number;
+  migEnabled: boolean;
+}
+
+export interface HostSnapshot<Device = NpuDevice, Source = DataSource> {
+  source: Source;
   endpoint?: string;
-  devices: NpuDevice[];
+  devices: Device[];
   partial: boolean;
   collectedAt: number;
   durationMs: number;
 }
 
-export interface HostRecord {
-  host: SshHost;
+export type GpuSnapshot = HostSnapshot<GpuDevice, 'nvidia-smi'>;
+
+export interface AcceleratorRecord<Snapshot = HostSnapshot> {
   state: HostState;
-  snapshot?: HostSnapshot;
+  snapshot?: Snapshot;
   refreshing: boolean;
-  subscribed: boolean;
   idleStreak: number;
   idleNotified: boolean;
   stale: boolean;
   error?: string;
+}
+
+export interface HostRecord extends AcceleratorRecord {
+  host: SshHost;
+  subscribed: boolean;
+  gpu?: AcceleratorRecord<GpuSnapshot>;
   devContainers?: DevContainerRecord;
 }
 
@@ -123,8 +142,8 @@ export interface MonitorSettings {
   containerWorkspaceFile: string;
 }
 
-export interface ScanResult {
-  snapshot?: HostSnapshot;
+export interface ScanResult<Snapshot = HostSnapshot> {
+  snapshot?: Snapshot;
   state: HostState;
   error?: string;
 }

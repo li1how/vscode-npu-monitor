@@ -1,12 +1,13 @@
 import type { HostHistoryView } from './history.js';
 import { isNpuObservationCurrent } from './freshness.js';
-import type { HostRecord, MonitorSettings } from '../types.js';
+import type { AcceleratorDevice, AcceleratorRecord, HostSnapshot, MonitorSettings } from '../types.js';
 
-export function currentNpuState(record: HostRecord, history: HostHistoryView, settings: MonitorSettings, now: number) {
-  const snapshot = record.snapshot;
-  const fresh = Boolean(snapshot && !record.stale && isNpuObservationCurrent(snapshot.collectedAt, settings, now));
+export function currentAcceleratorState(record: AcceleratorRecord<HostSnapshot<AcceleratorDevice, string>> | undefined,
+  history: HostHistoryView, settings: MonitorSettings, now: number) {
+  const snapshot = record?.snapshot;
+  const fresh = Boolean(snapshot && !record?.stale && isNpuObservationCurrent(snapshot.collectedAt, settings, now));
   const cards = new Map(history.cards.map(card => [card.id, card]));
-  const usable = fresh && record.state !== 'missingConfig' && snapshot &&
+  const usable = fresh && record?.state !== 'missingConfig' && snapshot &&
     !snapshot.partial && snapshot.devices.length > 0;
   const currentCards = usable ? snapshot.devices.map(device => cards.get(device.id)) : [];
   const idleCards = usable ? currentCards.flatMap(card =>

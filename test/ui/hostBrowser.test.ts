@@ -133,12 +133,25 @@ describe('cached host filters and NPU summaries', () => {
   });
 
   it.each<HostState>(['partial', 'unhealthy', 'unreachable', 'timeout', 'authError', 'hostKeyError', 'unsupported', 'error', 'missingConfig'])(
-    'includes %s in NPU errors', state => {
+    'includes %s in device errors', state => {
       const item = record('failed', state);
       const { browser } = setup([item]);
       expect(browser.records('errors')).toEqual([item]);
     },
   );
+
+  it('includes stale and failed GPU data alongside healthy NPU data', () => {
+    const item = record('mixed', 'busy');
+    item.gpu = {
+      state: 'timeout', refreshing: false, stale: true, idleStreak: 0, idleNotified: false,
+      snapshot: { source: 'nvidia-smi', collectedAt: now, durationMs: 1, partial: false,
+        devices: [{ id: 'GPU-abcd', index: 0, health: 'OK', migEnabled: false, processes: [] }] },
+    };
+    const { browser } = setup([item]);
+    expect(browser.records('errors')).toEqual([item]);
+    expect(browser.records('stale')).toEqual([item]);
+    expect(browser.records('idleGpu')).toEqual([]);
+  });
 
   it('ranks idle duration, card count and natural names independently of notification scope', async () => {
     configurationValues.set('npuMonitor.idleScope', 'allCards');

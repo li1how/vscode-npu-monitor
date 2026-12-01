@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Monitor Ascend NPUs and Docker containers across multiple SSH hosts from VS Code.
+Monitor accelerators (Ascend NPUs and NVIDIA GPUs) and Docker containers across multiple SSH hosts from VS Code.
 The extension supports native Windows and WSL OpenSSH, with Chinese and English
 interfaces that follow the VS Code language setting.
 
@@ -10,25 +10,26 @@ interfaces that follow the VS Code language setting.
 
 - Load hosts automatically from an OpenSSH configuration file.
 - Find hosts by alias, address or local note; pin favorites and filter the host list.
-- Refresh NPU status for all hosts automatically, or scan all, one, or selected hosts manually.
-- Track per-NPU idle history and choose hosts by observed continuous idle time.
+- Refresh accelerator status for all hosts automatically, or scan all, one, or selected hosts manually.
+- Track per-card idle history and choose hosts by observed continuous idle time.
 - Subscribe to idle notifications; containers refresh on startup and manual scans.
-- Prefer NPU-Exporter `/metrics` and quickly fall back to `npu-smi info`.
-- Display health, utilization, HBM, temperature, power, and processes per physical NPU.
+- Collect **Ascend NPU** data from NPU-Exporter `/metrics` when available, with `npu-smi info` as a fallback.
+- Collect **NVIDIA GPU** data with `nvidia-smi -q -x`.
+- View per-card utilization, memory, temperature, power, processes and available health status.
 - Monitor Docker containers with Dev Container and workspace directory filters.
 - Copy SSH host connection information from the host context menu.
 - Open running containers in a new window and copy container information.
 - Distinguish connection timeouts, authentication failures, host key errors,
   and collection failures.
 
-The first automatic scan collects NPU and container data from all configured hosts by default.
-Periodic scans refresh NPU data only; subscribed hosts receive idle notifications.
-Manual scans refresh both data types without changing subscriptions.
+By default, the startup scan collects accelerator and container data from all configured hosts.
+Periodic scans refresh accelerator data. Subscribed hosts receive idle notifications.
+Manual scans refresh accelerator and container data without changing subscriptions.
 
-Browse hosts, expand NPU and container details, filter idle candidates, and find a
-host across the full list:
+Browse hosts, expand accelerator and container details, filter for idle NPUs,
+and find a host across the full list.
 
-![Browse hosts, filter idle NPUs, and find a host hidden by the active filter](media/host-search-and-filter.gif)
+![Browse Ascend and NVIDIA hosts, filter idle NPUs, and find a host hidden by the active filter](media/host-search-and-filter.gif)
 
 The animation and screenshots below use synthetic demonstration data.
 
@@ -37,8 +38,8 @@ The animation and screenshots below use synthetic demonstration data.
 - VS Code 1.100 or later.
 - Windows OpenSSH Client or `/usr/bin/ssh` in WSL.
 - Passwordless access to the hosts configured in the SSH configuration file.
-- `npu-smi` installed on each remote host, or an accessible NPU-Exporter
-  process running there.
+- For Ascend NPU monitoring: `npu-smi` or an accessible NPU-Exporter on the remote host.
+- For NVIDIA GPU monitoring: the NVIDIA driver and `nvidia-smi` on the remote host.
 - For container monitoring: Docker access for the remote SSH user; no local Docker required.
 - To open containers: Dev Containers and Remote - SSH installed in local VS Code.
 
@@ -59,37 +60,41 @@ WSL Extension Host. For a WSL workspace, select **Install in WSL** in VS Code.
 
 1. Open **NPU Monitor** in the Activity Bar.
 2. On first use, the extension loads the SSH configuration and scans all hosts
-   for NPU and container status.
+   for accelerator and container status.
 3. Select the refresh icon in the view title to scan all hosts. Reload the SSH
    configuration from the title bar’s More Actions menu.
 4. Use the refresh icon on a host to scan it, or select multiple hosts and run
    **Scan Selected Hosts**.
 5. Right-click a host to open an SSH terminal or copy its connection information;
    copying supports multiple selected hosts.
-6. Select the bell icon to subscribe to a host. It is scanned immediately; periodic
-   NPU scans can send idle notifications.
+6. Select the bell icon to subscribe to a host. It is scanned immediately, and periodic
+   scans can notify you when accelerators are idle.
 7. Use the title-bar **Find Host** button to search all hosts by alias, address or note,
-   then reveal and expand the selected host. Use **Filter Hosts → Hosts with idle NPUs**
-   to rank fresh candidates by their longest observed per-card continuous idle time.
-   The history icon beside each host's bell shows its per-NPU timeline, newest day first.
-8. Host rows show idle NPU count, longest observed idle time, collection time and
+   then reveal and expand the selected host. Use **Hosts with idle NPUs** or
+   **Hosts with idle GPUs** to rank candidates by longest observed per-card idle time.
+   The history icon beside each host's bell shows per-card timelines, newest day first.
+8. Host rows show idle card counts, longest observed idle time, collection time and
    container count. Hover for full status and collection source. Expand a host to view
-   NPU and container status. Use a running container's
+   accelerator and container status. Use a running container's
    new-window icon to attach in a separate VS Code window.
 9. Use a container's copy icon for **Copy Summary**, or the context menu for
    **Copy Full Information**. Both support multiple selected containers.
 
-An expanded host shows per-card utilization, HBM, temperature, process count and
-observed idle time, followed by its Dev Containers:
+Expand an Ascend or NVIDIA host to see per-card utilization, memory, temperature,
+process count and observed idle time, followed by its Dev Containers.
 
-![NPU and Dev Container details, with both idle and busy cards](media/monitoring.png)
+![Expanded Ascend NPU and NVIDIA H20 GPU hosts with per-card metrics and Dev Containers](media/monitoring.png)
 
-Startup and manual scans collect NPU data first, followed by read-only Docker queries. Dev Containers
-are shown by default and use the configured project name when available. Failed
-scans retain the last successful data with a **Stale** marker. Idle history is stored
+Startup and manual scans collect accelerator data first, followed by read-only Docker queries. Dev Containers
+are shown by default and use the configured project name when available. The monitor
+tracks each accelerator type and containers separately. A failed scan retains the
+last successful data for that category with a **Stale** marker. Idle history is stored
 locally in the current extension environment; a failed,
 partial, or overdue observation never extends a continuous idle period. Changing the
 per-card idle threshold or process rule starts a new history under the new rule.
+For GPU idle detection, a missing process count is unknown when process checking is enabled.
+A physical GPU in MIG mode is shown with its available metrics and excluded from confirmed idle counts.
+A GPU fault marks the host's GPU status unhealthy even when another GPU is idle.
 
 Remote - SSH must use the same SSH configuration and host aliases as NPU Monitor
 when opening a container.
@@ -98,27 +103,27 @@ when opening a container.
 
 - **Find Host** searches all loaded hosts, regardless of the active tree filter. Favorites
   appear first, followed by natural host-name order. Results show the address, note and
-  cached NPU status. Selecting a hidden result clears the filter before revealing it;
+  cached device status. Selecting a hidden result clears the filter before revealing it;
   cancelling search preserves the filter and selection.
 - Right-click one or more hosts to **Favorite Hosts** or **Unfavorite Hosts**. Favorites
   appear once at the top of ordinary lists with a star, independently of idle notifications.
   Right-click one host to **Edit Host Note**; an empty note removes it.
-- **Filter Hosts** offers All hosts, Favorite hosts, Subscribed hosts, Hosts with idle NPUs,
-  NPU errors and Stale NPU data. The message above the tree shows the current filter and
+- **Filter Hosts** offers All hosts, Favorite hosts, Subscribed hosts, Hosts with idle NPUs, Hosts with idle GPUs,
+  Device errors and Stale device data. The message above the tree shows the current filter and
   visible/total host counts. **Clear Host Filter** restores all hosts. Filters reset when
   the window reloads; MCP status is always visible and is not included in host counts.
-- The idle filter requires a complete, fresh NPU snapshot and matching per-card history,
+- Each idle filter requires fresh observations and matching per-card history for the selected device type,
   and always means at least one idle card, regardless of the
   notification `idleScope`. It sorts by the longest idle time, then idle card count, then
   natural host name. Other filters put favorites first. Unconfirmed idle counts show `?`.
-- NPU errors include connection/collection failures, unhealthy devices, partial data,
-  missing collectors and missing SSH configuration. Stale NPU data requires a previous
+- Device errors include connection or collection failures, unhealthy devices, partial data,
+  missing collectors and missing SSH configuration. Stale device data requires a previous
   snapshot that failed to refresh or exceeded twice the polling interval. Unscanned
   hosts are not stale. Errors and stale data can overlap; Docker failures stay independent.
 - Favorites and notes are stored locally across workspaces in the current extension
   environment, keyed by SSH configuration path and host alias. Windows and WSL do not
   automatically share them. They do not edit SSH configuration or rename hosts.
-- Search, preferences and filters only use cached data. Cache updates and NPU expiry
+- Search, preferences and filters only use cached data. Cache updates and observation expiry
   update the view without starting SSH queries or changing subscriptions. **Scan All Hosts**
   always scans all configured hosts, including those hidden by a filter.
 
@@ -128,7 +133,7 @@ Open a host's history icon to compare per-card timelines, newest day first.
 Green means idle, yellow means busy, striped cells contain mixed observations,
 and gray means unknown. Missing observations do not establish continuous idle time.
 
-![Per-NPU idle history with idle, busy, mixed and unknown observations](media/idle-history.png)
+![Idle history for eight Ascend NPUs with idle, busy, mixed and unknown observations](media/idle-history.png)
 
 ### MCP access
 
@@ -153,15 +158,19 @@ Choose **Copy MCP Configuration…** from the MCP status menu:
 | `query_hosts` | Filtered host summaries; searches aliases, addresses, notes and visible container metadata |
 | `inspect_host` | One host section: `summary`, `devices`, `processes`, `containers`, `container` or `connection` |
 | `get_history` | Per-device statistics for the last 24 hours by default; `mode: "buckets"` returns time buckets |
-| `refresh_hosts` | Explicit refresh of up to 20 hosts; `scope` is `npu` (default), `containers` or `both` |
+| `refresh_hosts` | Refresh up to 20 hosts. Use `devices` (default) for accelerators, `containers` for containers, or `all` for accelerators and enabled container collection |
 
-Example `query_hosts` arguments:
+Use `query_hosts` to find hosts with at least two confirmed idle NPUs.
 
 ```json
-{"query": "A3", "minIdleCards": 8, "sort": "idleDuration", "limit": 3}
+{"deviceType": "npu", "minIdleCards": 2, "sort": "idleDuration", "limit": 3}
 ```
 
 Parameters, defaults and section-specific options are described in each tool's schema.
+Accelerator queries cover all types by default. Use `deviceType: "npu"` or
+`deviceType: "gpu"` to narrow the results. Host summaries report each type's
+counts and freshness. A host meets model, state and idle filters when one
+device type meets all those conditions. GPU process counts are `null` when unknown.
 Queries read caches and preserve the configured container viewing scope. Idle criteria
 use confirmed per-device observations, independently of notification `idleScope`.
 Unknown idle quantities and missing model names are `null`.
@@ -172,7 +181,7 @@ Pass `nextCursor` as `cursor` with the same conditions to continue; the page siz
 change. Cursors retain a fixed snapshot for up to two minutes. Refresh continuation
 pages do not repeat collection. Reconnect clients after updating the extension.
 
-NPU observations expire after twice the polling interval (360 seconds by default).
+Accelerator observations expire after twice the polling interval (360 seconds by default).
 Containers have independent collection times and stale flags, with no fixed expiry.
 Historical coverage describes observations; mixed or missing buckets are not confirmed
 idle time. Cached idle status is not a resource reservation.
@@ -198,11 +207,11 @@ Search for `NPU Monitor` in VS Code settings:
 | `containers.filterMode` | `devContainers` | Show `all` Docker containers, `devContainers`, or filter by `workspacePaths` |
 | `containers.workspacePaths` | `[]` | Host workspace directories used only in `workspacePaths` mode |
 | `containers.workspaceFile` | Empty | Workspace file name to open instead of the mapped container workspace folder |
-| `pollIntervalSeconds` | `180` | Automatic NPU polling interval, minimum 10 seconds |
-| `autoRefreshAllHosts` | `true` | Scan NPU and containers on all hosts at startup, then poll NPU only; disabling this limits startup and polling to subscribed hosts |
-| `idleHistoryRetentionDays` | `7` | Local per-NPU history retention, 1–30 days |
-| `idleScope` | `anyCard` | Require all cards or any card to be idle |
-| `idleRequireNoProcesses` | `true` | Require no NPU processes when determining idle state |
+| `pollIntervalSeconds` | `180` | Automatic accelerator polling interval, minimum 10 seconds |
+| `autoRefreshAllHosts` | `true` | Scan all hosts at startup, then poll accelerator status. Disabling this limits startup and polling to subscribed hosts |
+| `idleHistoryRetentionDays` | `7` | Local per-card history retention, 1–30 days |
+| `idleScope` | `anyCard` | Require all cards or any card of the same device type to be idle |
+| `idleRequireNoProcesses` | `true` | Require a confirmed process count of zero when determining idle state |
 | `idleUtilizationThresholdPercent` | `1` | Maximum utilization considered idle |
 | `idleConsecutiveChecks` | `1` | Consecutive idle checks required before notification |
 

@@ -25,6 +25,45 @@ function data<Data extends Record<string, unknown>, Key extends keyof Data>(resu
 }
 
 describe('resource discovery', () => {
+  it('queries both device types by default and optionally filters by type', async () => {
+    const mixed = record();
+    const gpuId = 'GPU-00000000-0000-0000-0000-000000000001';
+    mixed.gpu = {
+      state: 'idle', refreshing: false, stale: false, idleStreak: 1, idleNotified: false,
+      snapshot: { source: 'nvidia-smi', collectedAt: now, partial: false, durationMs: 10,
+        devices: [
+          { id: gpuId, model: 'NVIDIA H20', index: 0, health: 'OK', migEnabled: false, utilizationPercent: 0,
+            processCount: 0, processes: [] },
+          { id: 'GPU-b', model: 'NVIDIA H20', index: 1, health: 'UNKNOWN', migEnabled: false, utilizationPercent: 0,
+            processes: [] },
+        ] },
+    };
+    const { service } = fixture([mixed, record('node-2')]);
+    const settings = { ...getSettings(), devContainersEnabled: false };
+    const gpu = { deviceType: 'gpu' as const };
+    const overviewResult = overview(service, settings, pages, paging);
+    expect(overviewResult.data).toMatchObject({ npu: { deviceCount: 32 }, gpu: { deviceCount: 2, idleDevices: 1 },
+      models: [{ deviceType: 'npu' }, { deviceType: 'gpu', model: 'NVIDIA H20', devices: 2 }] });
+    expect(data(queryHosts(service, settings, pages, { ...query, model: 'NVIDIA H20', minIdleCards: 1 }), 'hosts')
+      .map(item => item.host)).toEqual(['node-1']);
+    expect(data(queryHosts(service, settings, pages, { ...query, model: 'NVIDIA H20', minIdleCards: 2 }), 'hosts'))
+      .toEqual([]);
+    expect(data(queryHosts(service, settings, pages, { ...query, ...gpu, minIdleCards: 1 }), 'hosts').map(item => item.host))
+      .toEqual(['node-1']);
+    expect(data(inspectHost(service, settings, pages, { ...inspect, ...gpu, section: 'devices' }), 'devices')
+      .map(item => item.processCount)).toEqual([0, null]);
+    expect(inspectHost(service, settings, pages, { ...inspect, section: 'devices' }).page?.total).toBe(18);
+    expect(inspectHost(service, settings, pages, { ...inspect, ...gpu, section: 'processes' }).data)
+      .toMatchObject({ processes: [], processCoverageComplete: false });
+    expect(getHistory(service, settings, pages, { ...paging, host: 'node-1', cards: [gpuId], mode: 'summary' }).data.cards)
+      .toMatchObject([{ cardId: gpuId, deviceType: 'gpu', current: { state: 'idle' } }]);
+    expect(service.refreshAliases).not.toHaveBeenCalled();
+    const refreshed = await refreshHosts(service, settings, pages, { ...paging, hosts: ['node-1'], scope: 'all' });
+    expect(refreshed.data).toMatchObject({ hosts: [{ host: 'node-1', npu: { success: true }, gpu: { success: true } }] });
+    expect(refreshed.data.hosts[0]).not.toHaveProperty('containers');
+    expect(service.refreshAliases).toHaveBeenCalledExactlyOnceWith(['node-1'], 'all');
+  });
+
   it('groups missing model metadata and normalizes cached names without changing cached observations', () => {
     const { service, records } = fixture([record(), record('node-2'), record('node-3')]);
     records[0]!.snapshot!.devices.forEach((device, index) => {
@@ -34,7 +73,8 @@ describe('resource discovery', () => {
     records[2]!.snapshot!.devices.forEach(device => { device.model = ''; });
     const settings = getSettings();
     expect(data(overview(service, settings, pages, paging), 'models')).toEqual([
-      { model: null, hosts: 3, devices: 35 }, { model: 'Ascend910', hosts: 1, devices: 13 },
+      { deviceType: 'npu', model: null, hosts: 3, devices: 35 },
+      { deviceType: 'npu', model: 'Ascend910', hosts: 1, devices: 13 },
     ]);
     const hosts = data(queryHosts(service, settings, pages, query), 'hosts');
     expect(hosts.map(host => host.models)).toEqual([['Ascend910'], [], []]);
@@ -147,7 +187,7 @@ describe('detail sections', () => {
     records[0]!.snapshot!.devices = records[0]!.snapshot!.devices.filter(device => device.id !== '1');
     const continued = inspectHost(service, settings, pages, { ...input, cursor: first.page!.nextCursor! });
     expect(continued.asOf).toBe(first.asOf);
-    expect(data(continued, 'processes')).toEqual([{ deviceId: '1', pid: '102', name: 'worker-2', memoryMb: 512 }]);
+    expect(data(continued, 'processes')).toEqual([{ deviceId: '1', deviceType: 'npu', pid: '102', name: 'worker-2', memoryMb: 512 }]);
     expect(() => inspectHost(service, settings, pages, input)).toThrow(expect.objectContaining({ code: 'UNKNOWN_CARD' }));
     records[0]!.snapshot = undefined;
     expect(() => inspectHost(service, settings, pages, { ...input, deviceId: '0' }))
@@ -167,7 +207,7 @@ describe('detail sections', () => {
     expect(data(devices, 'devices')[1]).toHaveProperty('processCount', 1);
     expect(data(devices, 'devices')[1]).not.toHaveProperty('processes');
     const processes = inspectHost(service, settings, pages, { ...inspect, section: 'processes', deviceId: '1' });
-    expect(data(processes, 'processes')).toEqual([{ deviceId: '1', pid: '101', name: 'worker', memoryMb: 1024 }]);
+    expect(data(processes, 'processes')).toEqual([{ deviceId: '1', deviceType: 'npu', pid: '101', name: 'worker', memoryMb: 1024 }]);
     const containers = inspectHost(service, settings, pages, { ...inspect, section: 'containers', query: 'PROJECT' });
     expect(data(containers, 'containers')[0]!.id).toHaveLength(64);
     expect(data(containers, 'containers')[0]).not.toHaveProperty('configFile');
@@ -187,10 +227,10 @@ describe('detail sections', () => {
 describe('historical evidence', () => {
   it('summarizes mixed and missing buckets separately and pages sparse observations by card and time', () => {
     const { service } = fixture();
-    service.getIdleHistory.mockReturnValue({ alias: 'node-1', retentionDays: 7, cards: [
+    service.getIdleHistory.mockImplementation((alias, _now, _includeBins, type) => ({ alias, retentionDays: 7, cards: type === 'gpu' ? [] : [
       { id: '0', state: 'idle', observedAt: now, idleSince: now - 1000,
         bins: [[now - 4 * HISTORY_BUCKET_MS, 'idle'], [now - 3 * HISTORY_BUCKET_MS, 'mixed'], [now - HISTORY_BUCKET_MS, 'unknown']] },
-    ] });
+    ] }));
     const input = { ...paging, host: 'node-1', cards: ['0'], from: now - 4 * HISTORY_BUCKET_MS, to: now, mode: 'summary' as const };
     const summary = getHistory(service, getSettings(), pages, input);
     expect(data(summary, 'cards')[0]).toMatchObject({ counts: { idle: 1, busy: 0, mixed: 1, unknown: 1 },
@@ -199,7 +239,7 @@ describe('historical evidence', () => {
     const first = getHistory(service, getSettings(), pages, { ...input, mode: 'buckets', limit: 2 });
     expect(data(first, 'buckets').map(row => row.state)).toEqual(['idle', 'mixed']);
     const second = getHistory(service, getSettings(), pages, { ...input, mode: 'buckets', limit: 2, cursor: first.page!.nextCursor! });
-    expect(data(second, 'buckets')).toEqual([{ cardId: '0', start: now - HISTORY_BUCKET_MS, state: 'unknown' }]);
+    expect(data(second, 'buckets')).toEqual([{ cardId: '0', deviceType: 'npu', start: now - HISTORY_BUCKET_MS, state: 'unknown' }]);
     expect(() => getHistory(service, getSettings(), pages, { ...input, from: now - 8 * 86400000 })).toThrow('retention');
     expect(() => getHistory(service, getSettings(), pages, { ...input, to: now + 1 })).toThrow('retention');
     expect(() => getHistory(service, getSettings(), pages, { ...input, cards: ['missing'] })).toThrow('Unknown card');
@@ -224,8 +264,8 @@ describe('bounded result snapshots', () => {
   it('keeps 150 hosts, 16 cards and seven days of history out of ordinary responses', () => {
     const { service } = fixture(Array.from({ length: 150 }, (_, i) => record('node-' + i)));
     const bins: [number, 'idle'][] = Array.from({ length: 7 * 96 }, (_, i) => [now - (7 * 96 - i) * HISTORY_BUCKET_MS, 'idle']);
-    service.getIdleHistory.mockImplementation((alias, time, includeBins) => ({ alias, retentionDays: 7,
-      cards: Array.from({ length: 16 }, (_, id) => ({ id: String(id), state: 'idle', observedAt: time ?? now,
+    service.getIdleHistory.mockImplementation((alias, time, includeBins, type) => ({ alias, retentionDays: 7,
+      cards: type === 'gpu' ? [] : Array.from({ length: 16 }, (_, id) => ({ id: String(id), state: 'idle', observedAt: time ?? now,
         idleSince: now - 60000, bins: includeBins ? bins : [] })) }));
     const results = [overview(service, getSettings(), pages, paging), queryHosts(service, getSettings(), pages, query),
       inspectHost(service, getSettings(), pages, { ...inspect, host: 'node-0' })];
@@ -261,7 +301,7 @@ describe('explicit refresh', () => {
   it('returns failures independently instead of attaching all snapshots', async () => {
     const { service, records } = fixture([record(), record('node-2')]);
     service.refreshAliases.mockImplementation(async () => { records[1]!.state = 'timeout'; records[1]!.stale = true; });
-    const result = await refreshHosts(service, getSettings(), pages, { ...paging, hosts: ['node-1', 'node-2'], scope: 'both' });
+    const result = await refreshHosts(service, getSettings(), pages, { ...paging, hosts: ['node-1', 'node-2'], scope: 'all' });
     expect(data(result, 'hosts')[0]).toMatchObject({ npu: { success: true } });
     expect(data(result, 'hosts')[1]).toMatchObject({ npu: { state: 'timeout', success: false } });
     expect(JSON.stringify(result)).not.toContain('devices');

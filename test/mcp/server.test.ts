@@ -131,8 +131,10 @@ describe('HTTP MCP', () => {
     }
     expect(service.refreshAliases).not.toHaveBeenCalled();
     const refreshed = await call(client, 'refresh_hosts', { hosts: [host, host] });
-    expect(service.refreshAliases).toHaveBeenCalledExactlyOnceWith([host], 'npu');
-    expect(refreshed.structuredContent).toMatchObject({ data: { scope: 'npu', hosts: [{ host, npu: { success: true } }] } });
+    expect(service.refreshAliases).toHaveBeenCalledExactlyOnceWith([host], 'devices');
+    expect(refreshed.structuredContent).toMatchObject({
+      data: { scope: 'devices', hosts: [{ host, npu: { success: true }, gpu: { success: false } }] },
+    });
     expect(JSON.stringify(refreshed)).not.toContain('bins');
   });
 

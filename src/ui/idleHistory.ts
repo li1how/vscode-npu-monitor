@@ -29,6 +29,7 @@ export function renderIdleHistory(history: HostHistoryView, now = Date.now(), no
   const start = end - (count - 1) * HISTORY_BUCKET_MS;
   const cards = history.cards.map(card => ({
     ...card,
+    label: card.index === undefined ? 'NPU ' + card.id : 'GPU ' + card.index,
     binsByTime: new Map(card.bins),
   }));
   const days: string[] = [];
@@ -43,7 +44,7 @@ export function renderIdleHistory(history: HostHistoryView, now = Date.now(), no
           new Date(time + HISTORY_BUCKET_MS).toLocaleTimeString() + ': ' + stateLabel(state);
         cells.push(`<span class="cell ${state}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"></span>`);
       }
-      return `<div class="row"><div class="name">NPU ${escapeHtml(card.id)}</div><div class="cells">${cells.join('')}</div></div>`;
+      return `<div class="row"><div class="name">${escapeHtml(card.label)}</div><div class="cells">${cells.join('')}</div></div>`;
     });
     days.push(`<section><h2>${escapeHtml(new Date(dayStart).toLocaleString())} – ${escapeHtml(new Date(dayEnd).toLocaleString())}</h2>${rows.join('')}</section>`);
   }
@@ -52,7 +53,7 @@ export function renderIdleHistory(history: HostHistoryView, now = Date.now(), no
       vscode.l10n.t('Idle for {0}', formatDuration(now - card.idleSince));
     const updated = card.observedAt === null ? vscode.l10n.t('No observations') :
       vscode.l10n.t('Updated: {0}', new Date(card.observedAt).toLocaleString());
-    return `<li>NPU ${escapeHtml(card.id)}: ${escapeHtml(duration)} · ${escapeHtml(updated)}</li>`;
+    return `<li>${escapeHtml(card.label)}: ${escapeHtml(duration)} · ${escapeHtml(updated)}</li>`;
   }).join('') : `<li>${escapeHtml(vscode.l10n.t('No observations'))}</li>`;
   const title = vscode.l10n.t('Idle history: {0}', history.alias);
   const legend = (['idle', 'busy', 'mixed', 'unknown'] as const)
@@ -81,7 +82,10 @@ export function showIdleHistory(service: Pick<MonitorService, 'getIdleHistory' |
   const nonce = randomBytes(16).toString('base64');
   let timer: NodeJS.Timeout | undefined;
   const refresh = (): void => {
-    panel.webview.html = renderIdleHistory(service.getIdleHistory(alias), Date.now(), nonce);
+    const now = Date.now();
+    const npu = service.getIdleHistory(alias, now);
+    const gpu = service.getIdleHistory(alias, now, true, 'gpu');
+    panel.webview.html = renderIdleHistory({ ...npu, cards: [...npu.cards, ...gpu.cards] }, now, nonce);
   };
   refresh();
   const subscription = service.onDidChange(() => {
