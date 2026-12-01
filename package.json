@@ -51,7 +51,7 @@
       "npuMonitor": [
         {
           "id": "npuMonitor.hosts",
-          "name": "%view.hosts%",
+          "name": "%view.container%",
           "contextualTitle": "%view.container%"
         }
       ]
@@ -59,115 +59,138 @@
     "commands": [
       {
         "command": "npuMonitor.scanAll",
+        "category": "%extension.displayName%",
         "title": "%command.scanAll%",
         "icon": "$(refresh)"
       },
       {
         "command": "npuMonitor.reloadConfig",
+        "category": "%extension.displayName%",
         "title": "%command.reloadConfig%",
         "icon": "$(server-process)"
       },
       {
         "command": "npuMonitor.scanHost",
+        "category": "%extension.displayName%",
         "title": "%command.scanHost%",
         "icon": "$(refresh)"
       },
       {
         "command": "npuMonitor.scanSelected",
+        "category": "%extension.displayName%",
         "title": "%command.scanSelected%",
         "icon": "$(refresh)"
       },
       {
         "command": "npuMonitor.showIdleHistory",
+        "category": "%extension.displayName%",
         "title": "%command.showIdleHistory%",
         "icon": "$(history)"
       },
       {
         "command": "npuMonitor.subscribeHost",
+        "category": "%extension.displayName%",
         "title": "%command.subscribe%",
         "icon": "$(bell)"
       },
       {
         "command": "npuMonitor.unsubscribeHost",
+        "category": "%extension.displayName%",
         "title": "%command.unsubscribe%",
         "icon": "$(bell-slash)"
       },
       {
         "command": "npuMonitor.openSshTerminal",
+        "category": "%extension.displayName%",
         "title": "%command.openSshTerminal%",
         "icon": "$(terminal)"
       },
       {
         "command": "npuMonitor.selectSshConfig",
+        "category": "%extension.displayName%",
         "title": "%command.selectSshConfig%"
       },
       {
         "command": "npuMonitor.openSettings",
+        "category": "%extension.displayName%",
         "title": "%command.openSettings%",
         "icon": "$(settings-gear)"
       },
       {
         "command": "npuMonitor.showOutput",
+        "category": "%extension.displayName%",
         "title": "%command.showOutput%",
         "icon": "$(output)"
       },
       {
         "command": "npuMonitor.openDevContainer",
+        "category": "%extension.displayName%",
         "title": "%command.openDevContainer%",
         "icon": "$(empty-window)"
       },
       {
         "command": "npuMonitor.openSshWindow",
+        "category": "%extension.displayName%",
         "title": "%command.openSshWindow%",
         "icon": "$(window)"
       },
       {
         "command": "npuMonitor.copyHostInfo",
+        "category": "%extension.displayName%",
         "title": "%command.copyHostInfo%",
         "icon": "$(copy)"
       },
       {
         "command": "npuMonitor.copyContainerInfo",
+        "category": "%extension.displayName%",
         "title": "%command.copyContainerInfo%",
         "icon": "$(copy)"
       },
       {
         "command": "npuMonitor.copyContainerSummary",
+        "category": "%extension.displayName%",
         "title": "%command.copyContainerSummary%",
         "icon": "$(copy)"
       },
       {
         "command": "npuMonitor.mcpMenu",
+        "category": "%extension.displayName%",
         "title": "%command.mcpMenu%",
         "icon": "$(plug)"
       },
       {
         "command": "npuMonitor.findHost",
+        "category": "%extension.displayName%",
         "title": "%command.findHost%",
         "icon": "$(search)"
       },
       {
         "command": "npuMonitor.filterHosts",
+        "category": "%extension.displayName%",
         "title": "%command.filterHosts%",
         "icon": "$(filter)"
       },
       {
         "command": "npuMonitor.clearHostFilter",
+        "category": "%extension.displayName%",
         "title": "%command.clearHostFilter%",
         "icon": "$(clear-all)"
       },
       {
         "command": "npuMonitor.favoriteHost",
+        "category": "%extension.displayName%",
         "title": "%command.favoriteHost%",
         "icon": "$(star)"
       },
       {
         "command": "npuMonitor.unfavoriteHost",
+        "category": "%extension.displayName%",
         "title": "%command.unfavoriteHost%",
         "icon": "$(star-full)"
       },
       {
         "command": "npuMonitor.editHostNote",
+        "category": "%extension.displayName%",
         "title": "%command.editHostNote%",
         "icon": "$(edit)"
       }
