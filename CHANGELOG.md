@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update development `minimatch` override to `^11.0.31` and remove the unused `glob` override.
+
 ## 0.5.1
 
 - Discard incomplete `npu-smi` output after a timeout or command failure so missing process rows cannot make busy cards appear idle.
